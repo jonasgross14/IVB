@@ -190,4 +190,4 @@ Im Chart links unten „MMT-Werte für … eintragen" öffnen, die Levels aus de
 Die Werte landen im Cloudflare-Speicher (`/api/mmt`, Worker in `worker/index.js`), gelten sofort auf jedem Gerät und
 werden vom nächtlichen Lauf (`scripts/pull_mmt.py`) in `reference/mmt_reference.yaml` übernommen.
 Schreiben ist mit einer PIN geschützt: in Cloudflare unter *Workers & Pages → ivb → Settings → Variables and Secrets*
-ein Secret namens `PIN` anlegen.
+ein Secret namens `PIN` anlegen und mit „Deploy" aktivieren (bei „Save version": unter *Deployments → Version History → … → Deploy version*). Secrets bleiben bei jedem neuen Build erhalten.
