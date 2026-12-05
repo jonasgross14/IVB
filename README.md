@@ -26,7 +26,7 @@ ansehen mit `python -m http.server -d site`. Tests: `pip install -r requirements
 |---|---|
 | **Chart** | Live-Kerzen (1m/5m/15m/1h) mit allen Levels jeder Session, IVB-Zone und grauem Korridor (wohin sich die letzten 100 Sessions ab dieser Uhrzeit bewegt haben). Rechts die zwei nächsten Levels mit Quote bis Session-Ende, nach Session-Ende die Session-Bilanz. IVB-Zone antippen → Rückblick mit Regler, ohne Blick in die Zukunft. Unten: MMT-Werte eintragen. |
 | **Statistik** | Nur MMT-Sessions: „Was ist schon belastbar?“, Szenarien A–G, Verhalten an jedem Level, Levels gegen Zufall, Drehung am Level in R nach Kosten. |
-| **Backtest** | Regeln B, C, D an den MMT-Sessions, mit 95-%-Bereich und Urteil; zum Vergleich die ganze Historie und die letzten 365 Sessions mit eigenen Levels. Trade antippen → im Chart. |
+| **Backtest** | Regeln B, C, D an den MMT-Sessions, mit 95-%-Bereich und Urteil; zum Vergleich die ganze Historie und die letzten 365 Sessions mit eigenen Levels. „Stop und Ziel aus den Daten“: nur der Einstieg zählt, Stop und Ziel werden in IVB-Breiten durchprobiert (gewählt auf älteren Sessions, geprüft auf dem letzten Jahr, `ivb/excursion.py`). Trade antippen → im Chart. |
 | **Sessions** | Alle Sessions im Chart, Filter nach Szenario. |
 | **Validierung** | Eigene Levels gegen MMT, Selbstkontrolle von Korridor und Quoten (jede Nacht ohne Blick in die Zukunft nachgerechnet). |
 
@@ -108,6 +108,7 @@ ivb/
   scenarios.py           Minuten-Matrizen, Ereignisse, Szenarien
   stats.py, patterns.py  Statistik, Muster gegen Zufall
   backtest.py            Regeln B/C/D auf 1m-Kerzen
+  excursion.py           Stop und Ziel aus den Daten (MFE/MAE, Stop×Ziel-Raster)
   validation.py          MMT-Werte laden, einsetzen, fortschreiben
   selfcheck.py           Selbstkontrolle von Korridor und Quoten
   style.py               Farben und Labels der Levels

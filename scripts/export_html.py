@@ -33,6 +33,7 @@ from ivb.sessions import build_sessions, session_bounds  # noqa: E402
 from ivb.stats import level_reactions, wilson  # noqa: E402
 from ivb.validation import CARRY_DAYS, apply_mmt, compare, load_reference, mmt_factors  # noqa: E402
 from ivb import selfcheck as SC  # noqa: E402
+from ivb import excursion as XC  # noqa: E402
 
 WT = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 LKEYS = ["std3_up", "std2_up", "std1_up", "ext_avg_up", "prot_up", "ivb_high", "ivb_mid", "ivb_low",
@@ -311,6 +312,7 @@ def main(out: Path, site: bool = False) -> None:
 {mtable(tr_h, ["Regel", "Trades", "Treffer %", "Ø R", "95 %-Bereich Ø R", "Urteil"])}
 <h3>Nur die letzten 365 Sessions</h3>{mtable(tr_y, ["Regel", "Trades", "Treffer %", "Ø R", "95 %-Bereich Ø R", "Urteil"])}
 <p class='note'>„Vorteil belegt“ heißt: Der 95-%-Bereich des Ø R liegt ganz über 0. „Offen“ heißt: Die Trades reichen noch nicht für eine Aussage.</p></div>
+{excursion_html(mx, lv0, ev0, pool, lv, ev, basis, p_bt.fee_pct + p_bt.slippage_pct, sp.ivb_minutes)}
 <div class='card'><h3>Alle Trades an MMT-Sessions · Zeile antippen → im Chart ansehen</h3>
 {table(tv, {"Preis": "{:,.0f}", "SL": "{:,.0f}", "TP": "{:,.0f}", "CRV": "{:.1f}", "R": "{:+.2f}"}, rowattr=lambda i: f"class='go' data-day='{dkeys[i]}'") if len(tv) else '<p>keine Trades</p>'}</div>"""
 
@@ -423,6 +425,74 @@ def verdict(n: int, lo: float, hi: float) -> str:
     return "Vorteil belegt" if lo > 0 else "Nachteil belegt" if hi < 0 else "offen"
 
 
+def _num(x, d=2, sign=True) -> str:
+    return "–" if x is None or not np.isfinite(x) else (f"{x:+.{d}f}" if sign else f"{x:.{d}f}").replace(".", ",")
+
+
+def excursion_html(mx, lv0, ev0, pool, lv, ev, basis, cost_pct, ivb) -> str:
+    """Backtest ohne angenommenen Stop: MFE/MAE je Signal und Stop×Ziel-Raster, Lernen/Test getrennt."""
+    o = XC.outcomes(mx, XC.signals(mx, lv0, ev0, pool, ivb), cost_pct)
+    om = XC.outcomes(mx, XC.signals(mx, lv, ev, basis, ivb), cost_pct)
+    if o.empty:
+        return ""
+    cut = pool[-365]
+    names = {"B": "Ausbruch mit Akzeptanz", "C": "Gescheiterter Ausbruch", "D": "Fade an EXT AVG"}
+    colors = {"B": "#42A5F5", "C": "#FFB74D", "D": "#BA68C8"}
+    parts = []
+    for rule in "BCD":
+        a = o[o["rule"] == rule]
+        if a.empty:
+            continue
+        learn, test = a[a["session"] < cut], a[a["session"] >= cut]
+        g = XC.grid(learn)
+        bp = XC.best_pair(learn)
+        # Raster als Farbtabelle
+        head = "".join(f"<th>{_num(t, 2, False)}</th>" for t in XC.TARGETS)
+        body = []
+        for st, row in g.iterrows():
+            cells = []
+            for tg, v in row.items():
+                al = min(abs(v) / 0.6, 1) * 0.55 if np.isfinite(v) else 0
+                bg = f"rgba(76,175,80,{al:.2f})" if v > 0 else f"rgba(239,83,80,{al:.2f})"
+                bd = " style='outline:2px solid #F2B705;outline-offset:-2px'" if bp == (st, tg) else ""
+                cells.append(f"<td class='n' style='background:{bg}'><span{bd}>{_num(v)}</span></td>")
+            body.append(f"<tr><th>{_num(st, 2, False)}</th>{''.join(cells)}</tr>")
+        heat = (f"<div class='scroll'><table class='heat'><thead><tr><th>Stop ↓ · Ziel →</th>{head}</tr></thead>"
+                f"<tbody>{''.join(body)}</tbody></table></div>")
+        q = lambda s_, x: _num(s_.quantile(x), 2, False)  # noqa: E731
+        txt = (f"<p class='note'>{len(a)} Signale seit {pool[0]:%m/%Y}. Gegen den Trade lief der Preis bis Session-Ende "
+               f"bei der Hälfte höchstens {q(a['mae'], .5)}, bei drei Vierteln höchstens {q(a['mae'], .75)} und bei 90 % "
+               f"höchstens {q(a['mae'], .9)} IVB-Breiten. Für den Trade lief er bei der Hälfte mindestens {q(a['mfe'], .5)} Breiten.</p>")
+        if bp is None:
+            res = "<p>Zu wenige Lern-Trades für eine Wahl.</p>"
+        else:
+            k = XC.key(*bp)
+            x = test[k].to_numpy(float)
+            m, lo_, hi_ = mean_ci(x)
+            lm = learn[k].mean()
+            pos = (g.to_numpy() > 0).any()
+            res = (f"<p><b>Bestes Paar auf den Lern-Sessions</b> (bis {cut - pd.Timedelta(days=1):%d.%m.%Y}): Stop {_num(bp[0], 2, False)}, "
+                   f"Ziel {_num(bp[1], 2, False)} IVB-Breiten → Ø {_num(lm)} R. "
+                   f"<b>Test an den letzten 365 Sessions</b> (bei der Wahl nicht benutzt): {len(x)} Trades, Ø {_num(m)} R, "
+                   f"95-%-Bereich {_num(lo_)} … {_num(hi_)} → <b>{verdict(len(x), lo_, hi_)}</b>.</p>")
+            if not pos:
+                res += "<p class='note'>Kein Paar aus Stop und Ziel ist auf den Lern-Sessions positiv – die Regel hat mit diesem Einstieg keinen Vorteil, egal wo der Stop liegt.</p>"
+            yr = a.assign(j=pd.DatetimeIndex(a["session"]).year).groupby("j")[k].agg(["size", "mean"])
+            res += ("<p class='note'>Dasselbe Paar je Jahr: " + " · ".join(
+                f"{j}: {_num(r['mean'])} R ({int(r['size'])})" for j, r in yr.iterrows()) + ".")
+            mm = om[om["rule"] == rule]
+            if len(mm):
+                res += f" An den MMT-Sessions: {_num(mm[k].mean())} R ({len(mm)} Trades)."
+            res += "</p>"
+        parts.append(f"<div class='card'><h3><span class='tag' style='background:{colors[rule]}'>{rule}</span> {names[rule]}: Ø R nach Kosten je Stop × Ziel (Lern-Sessions)</h3>"
+                     f"{txt}{heat}{res}</div>")
+    return (f"<h2>Stop und Ziel aus den Daten</h2><p class='lead'>Nur der Einstieg der Regeln zählt – Stop und Ziel werden nicht angenommen, "
+            f"sondern in IVB-Breiten durchprobiert. Gespielt wird jedes Signal einzeln auf 1m-Kerzen: was zuerst erreicht wird, zählt, beides "
+            f"in derselben Minute = Stop, sonst Ausstieg zum Session-Ende, Kosten eingerechnet. Basis: ganze Historie mit eigenen Levels. "
+            f"Gewählt wird nur auf den älteren Sessions, geprüft auf dem letzten Jahr – so fällt auf, wenn ein Paar nur zufällig gut aussah.</p>"
+            + "".join(parts))
+
+
 def selfcheck_html(path, ismmt, f_last, f_mmt, qcmp) -> str:
     """Abschnitt „Selbstkontrolle": wie gut Korridor und Level-Quoten bisher getroffen haben."""
     n = len(path)
@@ -531,7 +601,7 @@ select{max-width:min(380px,62vw)}
 .main{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:14px}
 @media(max-width:1100px){.main{grid-template-columns:minmax(0,1fr)}.chartbox{order:-1}}
 .side{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:8px}
-.wrapb{flex-wrap:wrap;margin:0 0 10px}.bil{margin:6px 0 4px}#list .lab{color:var(--mut);font-size:13px;margin:12px 0 2px}#list p.mut{font-size:13px;margin:4px 0}.bil .kv{display:flex;justify-content:space-between;padding:3px 0}
+.wrapb{flex-wrap:wrap;margin:0 0 10px}.heat td,.heat th{text-align:right;padding:5px 8px}.heat td span{padding:2px 4px;border-radius:4px}.bil{margin:6px 0 4px}#list .lab{color:var(--mut);font-size:13px;margin:12px 0 2px}#list p.mut{font-size:13px;margin:4px 0}.bil .kv{display:flex;justify-content:space-between;padding:3px 0}
 .sideh{display:flex;justify-content:space-between;align-items:center;font-size:16px}
 .cd{display:block;width:100%;text-align:left;background:transparent;border:1px solid transparent;border-radius:12px;padding:12px 14px;min-height:0}
 .cd.sel{background:#1E232C;border-color:#323844}.cd:hover{background:#1b2028}
