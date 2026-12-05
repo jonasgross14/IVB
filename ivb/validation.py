@@ -124,6 +124,50 @@ def apply_mmt(levels: pd.DataFrame, ref: dict[pd.Timestamp, dict[str, float]]) -
                     df.at[d, f"std{k}_dn"] = df.at[d, "ext_avg_dn"] - k * f["std"] * w
         full = {"prot", "avg", "std"} <= f.keys()
         df.at[d, "level_src"] = "MMT" if full else "MMT (teilweise)"
+    return carry_mmt(df, ref)
+
+
+CARRY_DAYS = 3  # so lange gelten die letzten MMT-Faktoren als Schätzung für Tage ohne Eintrag
+
+
+def last_factors(ref: dict[pd.Timestamp, dict[str, float]], levels: pd.DataFrame,
+                 before: pd.Timestamp, days: int = CARRY_DAYS) -> dict[str, tuple[float, pd.Timestamp]]:
+    """Jüngste MMT-Faktoren (je Faktor) aus den ``days`` Tagen vor ``before``."""
+    out: dict[str, tuple[float, pd.Timestamp]] = {}
+    for d in sorted((d for d in ref if before - pd.Timedelta(days=days) <= d < before), reverse=True):
+        if d not in levels.index:
+            continue
+        for k, v in mmt_factors(ref[d], levels.at[d, "ivb_high"], levels.at[d, "ivb_low"]).items():
+            out.setdefault(k, (v, d))
+    return out
+
+
+def carry_mmt(df: pd.DataFrame, ref: dict[pd.Timestamp, dict[str, float]]) -> pd.DataFrame:
+    """Tage ohne MMT-Eintrag direkt nach MMT-Tagen: letzte MMT-Faktoren × eigene IVB-Breite.
+
+    Im Test auf den MMT-Tagen ist das genauer als die eigene Formel (EXT AVG Ø 0,12 statt 0,25 Breiten),
+    weil MMT seine Faktoren nur langsam ändert. Solche Tage zählen *nicht* als MMT-Sessions.
+    """
+    if not ref:
+        return df
+    lo_d, hi_d = min(ref), max(ref) + pd.Timedelta(days=CARRY_DAYS)
+    for d in df.index[(df.index > lo_d) & (df.index <= hi_d)]:
+        if d in ref:
+            continue
+        f = last_factors(ref, df, d)
+        if not {"prot", "avg", "std"} <= f.keys():
+            continue
+        hi, lo = df.at[d, "ivb_high"], df.at[d, "ivb_low"]
+        w = hi - lo
+        if not w > 0:
+            continue
+        p, a, sd = f["prot"][0], f["avg"][0], f["std"][0]
+        df.at[d, "prot_up"], df.at[d, "prot_dn"] = hi + p * w, lo - p * w
+        df.at[d, "ext_avg_up"], df.at[d, "ext_avg_dn"] = hi + a * w, lo - a * w
+        for k in (1, 2, 3):
+            df.at[d, f"std{k}_up"] = hi + (a + k * sd) * w
+            df.at[d, f"std{k}_dn"] = lo - (a + k * sd) * w
+        df.at[d, "level_src"] = f"fortgeschrieben (MMT {max(x[1] for x in f.values()):%d.%m.})"
     return df
 
 

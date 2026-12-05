@@ -32,6 +32,18 @@ def test_apply_mmt_partial_and_untouched_days():
     assert out.at[d2, "level_src"] == "berechnet" and out.at[d2, "prot_up"] == 1.0
 
 
+def test_carry_last_mmt_factors():
+    d = [pd.Timestamp("2026-12-01") + pd.Timedelta(days=i) for i in range(6)]
+    lv = pd.DataFrame({"ivb_high": [110.0, 220.0, 110, 110, 110, 110], "ivb_low": [100.0, 200.0, 100, 100, 100, 100],
+                       "prot_up": 1.0, "prot_dn": 1.0, "ext_avg_up": 1.0, "ext_avg_dn": 1.0}, index=d)
+    out = apply_mmt(lv, {d[0]: {"prot_up": 114, "ext_avg_up": 125, "std1_up": 145}})
+    r = out.loc[d[1]]  # Breite 20: Faktoren 0,4 / 1,5 / 2 übernommen
+    assert r["level_src"].startswith("fortgeschrieben") and not r["level_src"].startswith("MMT")
+    assert (r["prot_up"], r["ext_avg_dn"], r["std2_up"]) == pytest.approx((228, 170, 330))
+    assert out.at[d[3], "level_src"].startswith("fortgeschrieben")
+    assert out.at[d[4], "level_src"] == "berechnet" and out.at[d[4], "prot_up"] == 1.0
+
+
 def test_save_entry_merges(tmp_path):
     p = tmp_path / "ref.yaml"
     save_entry("2026-12-01", {"prot_up": 114.04}, p)

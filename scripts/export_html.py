@@ -31,7 +31,7 @@ from ivb.patterns import PatternParams, level_vs_random, with_controls  # noqa: 
 from ivb.scenarios import SCENARIOS, TOUCH_LEVELS, build_matrices, session_events  # noqa: E402
 from ivb.sessions import build_sessions, session_bounds  # noqa: E402
 from ivb.stats import fade_at_ext, level_reactions, wilson  # noqa: E402
-from ivb.validation import apply_mmt, compare, load_reference  # noqa: E402
+from ivb.validation import CARRY_DAYS, apply_mmt, compare, load_reference, mmt_factors  # noqa: E402
 from ivb import selfcheck as SC  # noqa: E402
 
 WT = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
@@ -60,9 +60,9 @@ def table(df: pd.DataFrame, fmts: dict | None = None, rowattr=None) -> str:
             if v is None or (isinstance(v, float) and not np.isfinite(v)):
                 s, num = "–", False
             elif c in fmts:
-                s, num = fmts[c].format(v).replace(",", " "), True
+                s, num = fmts[c].format(v).replace(",", " ").replace(".", ","), True
             elif isinstance(v, (int, float, np.integer, np.floating)):
-                s, num = (f"{v:.1f}" if isinstance(v, (float, np.floating)) else f"{v}"), True
+                s, num = (f"{v:.1f}".replace(".", ",") if isinstance(v, (float, np.floating)) else f"{v}"), True
             else:
                 s, num = str(v), False
             cells.append(f"<td class='{'n' if num else ''}'>{esc(s)}</td>")
@@ -140,7 +140,9 @@ def main(out: Path, site: bool = False) -> None:
     tr_rr = run(mx, lv, ev, p_bt, sp.ivb_minutes, days=basis)
 
     charts, m1 = {}, {}
-    for d in basis:
+    # Chart: MMT-Tage und Tage mit fortgeschriebenen MMT-Faktoren (Letztere zählen nicht zur Statistik)
+    shown = lv.index[lv["level_src"].str.startswith(("MMT", "fortgeschrieben")) & lv["complete"]]
+    for d in shown:
         i = mx.index.get_loc(d)
         o, h, l, c = mx.open[i], mx.high[i], mx.low[i], mx.close[i]
         bars = []
@@ -187,11 +189,15 @@ def main(out: Path, site: bool = False) -> None:
     LIVE = {"open_min": open_min, "len": length, "ivb": sp.ivb_minutes, "acc": [sc.accept_bars, sc.accept_tf_minutes],
             "reentry": sc.reentry, "lookback": lp.lookback, "prot": lp.prot_factor, "zero": bool(lp.ext_include_zero),
             "ddof": lp.ext_ddof, "pooled": lp.ext_pool == "pooled", "unit": lp.ext_unit,
-            "ext": [[f"{d:%Y-%m-%d}", round(float(u), 4), round(float(v), 4)]
+            "ext": [[f"{d:%Y-%m-%d}", round(float(u), 7), round(float(v), 7)]
                     for d, u, v in zip(cs.index[-40:], cs["ext_up_w"].iloc[-40:], cs["ext_dn_w"].iloc[-40:])],
             "last": [f"{last:%Y-%m-%d}", float(sess.at[last, "ivb_high"]), float(sess.at[last, "ivb_low"]),
                      bool(sess.at[last, "complete"])],
-            "ref": {f"{d:%Y-%m-%d}": v for d, v in ref.items() if d > last}}
+            "ref": {f"{d:%Y-%m-%d}": v for d, v in ref.items() if d > last},
+            "mf": {f"{d:%Y-%m-%d}": {k: round(x, 5) for k, x in mmt_factors(v, sess.at[d, "ivb_high"], sess.at[d, "ivb_low"]).items()}
+                   for d, v in ref.items() if d in sess.index and d > last - pd.Timedelta(days=CARRY_DAYS + 1)},
+            "carry": CARRY_DAYS,
+            "refh": {f"{d:%Y-%m-%d}": v for d, v in ref.items() if d <= last and d > last - pd.Timedelta(days=60)}}
     if not site:
         for k, v in m1.items():
             charts[k]["m1"] = v
@@ -313,7 +319,7 @@ def main(out: Path, site: bool = False) -> None:
 <h2>Validierung · eigene Berechnung gegen MMT</h2>
 <div class='card'>{table(agg, {'Werte': '{:.0f}', 'Ø |Diff| $': '{:,.1f}', 'Ø |Diff| %': '{:.2f}', 'exakt (< 0,1 $)': '{:.0f} %'})}
 <p class='note'>IVB und Vortags-IVB stimmen exakt. PROT und EXT/STD kalibriert MMT selbst; deshalb nutzt das Dashboard an diesen Tagen die eingetragenen MMT-Werte. In der Historie (Chart-Basis „ganze Historie“) sind PROT/EXT angenähert.</p></div>
-{selfcheck_html(path, T, [int(d in basis) for d in pool])}"""
+{selfcheck_html(path, T, [int(d in basis) for d in pool], SC.carry_vs_formula(lv0, ref))}"""
 
     tabs = [("chart", "Chart"), ("statistik", "Statistik"), ("backtest", "Backtest"), ("sessions", "Sessions"),
             ("validierung", "Validierung")]
@@ -353,7 +359,23 @@ def main(out: Path, site: bool = False) -> None:
     print(f"geschrieben: {out} ({out.stat().st_size / 1e6:.1f} MB) · Pool {len(pool)} Sessions")
 
 
-def selfcheck_html(path, T, ismmt) -> str:
+def carry_html(cf: pd.DataFrame) -> str:
+    """Tabelle: eigene Formel vs. Fortschreibung der letzten MMT-Faktoren, Fehler in IVB-Breiten."""
+    if cf.empty:
+        return "<p class='note'>Noch keine MMT-Werte eingetragen.</p>"
+    names = {"prot": "PROT", "avg": "EXT AVG", "std": "STD-Abstand"}
+    rows = []
+    for k in ("prot", "avg", "std"):
+        g = cf[cf["faktor"] == k]
+        h = g.dropna(subset=["fort"])
+        rows.append({"Faktor": names[k], "eigene Formel": g["formel"].mean(), "Fortschreibung": h["fort"].mean(),
+                     "Tage": len(g), "davon mit Vortag": len(h)})
+    t = table(pd.DataFrame(rows), {"eigene Formel": "{:.3f}", "Fortschreibung": "{:.3f}", "Tage": "{:.0f}",
+                                   "davon mit Vortag": "{:.0f}"})
+    return t
+
+
+def selfcheck_html(path, T, ismmt, cf=None) -> str:
     """Abschnitt „Selbstkontrolle": wie gut Korridor und Level-Quoten bisher getroffen haben."""
     n = len(path)
     mm = [i for i, f in enumerate(ismmt) if f]
@@ -378,6 +400,7 @@ def selfcheck_html(path, T, ismmt) -> str:
     return f"""
 <h2>Selbstkontrolle der Prognosen</h2><p class='lead'>Jede Nacht neu gerechnet, ohne Blick in die Zukunft – genau so, wie die Seite es an jedem Tag gezeigt hätte (Uhrzeiten 16:00, 16:30, 17:30, 18:30, 19:30, 20:30).</p>
 <div class='card'><h3>Grauer Korridor</h3><p class='note'>Aus den letzten {SC.FAN_N} Sessions vor dem jeweiligen Tag (alle Tage – der Korridor braucht keine MMT-Werte). Wie oft lag der tatsächliche Verlauf im Band?</p>{fan}</div>
+<div class='card'><h3>Levels an Tagen ohne MMT-Eintrag</h3><p class='note'>Mittlere Abweichung zu den später eingetragenen MMT-Werten, in IVB-Breiten (kleiner ist besser). Fehlt für einen Tag der Eintrag, nimmt die Seite die MMT-Faktoren der letzten {CARRY_DAYS} Tage × die eigene IVB-Breite („fortgeschrieben“), sonst die eigene Formel. Solche Tage zählen nicht als MMT-Sessions.</p>{carry_html(cf if cf is not None else pd.DataFrame())}</div>
 <div class='card'><h3>Quoten in „Nächste Levels“</h3><p class='note'>Aus den früheren MMT-Sessions. Zeigt die Seite z. B. 30–50 %, sollte das Level in etwa 40 % dieser Fälle auch erreicht worden sein.</p>{lev}</div>"""
 
 
@@ -573,7 +596,8 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
   r.hit?`${nm} ist schon erreicht (${clock(o,r.t)}).`:isNaN(r.p)||r.n<5?`${nm}: zu wenige Vergleichsfälle für eine Quote.`:
   `${nm} bis Session-Ende: ${words(r.p)} – ${pct(r.p)}.`;
  const bn=S.basis==='mmt'?'MMT-Sessions':'Sessions der Historie';
- $('h3').innerHTML=`${dayLabel(c.d)}, ${clock(o,Math.min(M,389))} · ${statusText(c.me)} · aus ${n} vergleichbaren ${bn}`+(S.status?' mit gleichem Status':'')+'.'+
+ const src=c.ch.src||'berechnet',srcT=src.startsWith('MMT')?'Levels aus MMT':src.startsWith('fortgeschrieben')?'Levels '+src:'Levels berechnet (eigene Formel)';
+ $('h3').innerHTML=`${dayLabel(c.d)}, ${clock(o,Math.min(M,389))} · ${statusText(c.me)} · ${srcT} · aus ${n} vergleichbaren ${bn}`+(S.status?' mit gleichem Status':'')+'.'+
   (n<30?' <span style="color:#FFB74D">Unter 30 Fällen sind die Quoten grob.</span>':'');
  const rest=390-M;$('left').textContent=rest<=0?(tl?(Date.now()<nx?`nächste IVB in ${dur((nx-Date.now())/6e4)}`:'nächste IVB läuft'):'Session beendet'):`noch ${dur(rest)}`+(c.ch.live&&!c.ch.complete&&M>=liveMax(c.d)?' · live':'');
  $('progi').style.width=(M/390*100)+'%';
@@ -794,11 +818,13 @@ async function pull(){
     const a=await r.json();if(!Array.isArray(a)||!a.length)break;const now=Date.now();
     for(const k of a)if(k[0]+6e4<=now)bars1[k[0]]=[+k[1],+k[2],+k[3],+k[4]];cur=a[a.length-1][0]+6e4;if(a.length<1500)break}
    liveSrc=name;liveErr='';return}catch(e){liveErr=String(e.message||e)}}}
+//<parity> Rechenkern der Live-Session – scripts/parity.mjs prüft ihn nachts gegen die Python-Werte
 function mmtFactors(e,hi,lo){const w=hi-lo,out={};if(!(w>0))return out;
  for(const [side,sg,edge] of [['up',1,hi],['dn',-1,lo]]){const dist=k=>e[k+'_'+side]==null||e[k+'_'+side]===''?null:sg*(+e[k+'_'+side]-edge)/w;
   if(out.prot==null&&dist('prot')!=null)out.prot=dist('prot');if(out.avg==null&&dist('ext_avg')!=null)out.avg=dist('ext_avg');
   if(out.std==null){const v=LAD.map(dist);for(let i=0;i<3&&out.std==null;i++)for(let j=i+1;j<4;j++)if(v[i]!=null&&v[j]!=null&&out.std==null)out.std=(v[j]-v[i])/(j-i)}}
  return out}
+let MF={};
 function first(n,from,f){for(let m=from;m<n;m++)if(f(m))return m;return -1}
 function sessionFrom(d,prev,extHist){ // eine Live-Session wie ivb.sessions/levels/scenarios
  const L=LV.len,I=LV.ivb,o=d+LV.open_min*6e4,O=[],H=[],Lo=[],C=[];let n=0;
@@ -812,7 +838,12 @@ function sessionFrom(d,prev,extHist){ // eine Live-Session wie ivb.sessions/leve
   pd_ivb_high:prev?prev[0]:null,pd_ivb_mid:prev?(prev[0]+prev[1])/2:null,pd_ivb_low:prev?prev[1]:null};
  for(const k of [1,2,3]){lv['std'+k+'_up']=lv.ext_avg_up+k*sd*w;lv['std'+k+'_dn']=lv.ext_avg_dn-k*sd*w}
  const day=ymd(d),man=REM[day]||store('mmt:'+day)||LV.ref[day]||null;let src='berechnet';
- if(man){const f=mmtFactors(man,hi,lo);
+ if(!man){const c={};let cd=null; // letzte MMT-Faktoren der Vortage fortschreiben (wie ivb.validation.carry_mmt)
+  for(let i=1;i<=LV.carry;i++){const p=ymd(d-i*864e5),f=MF[p];if(!f)continue;for(const k of ['prot','avg','std'])if(c[k]==null&&f[k]!=null){c[k]=f[k];cd=cd||p}}
+  if(c.prot!=null&&c.avg!=null&&c.std!=null){lv.prot_up=hi+c.prot*w;lv.prot_dn=lo-c.prot*w;lv.ext_avg_up=hi+c.avg*w;lv.ext_avg_dn=lo-c.avg*w;
+   for(const k of [1,2,3]){lv['std'+k+'_up']=hi+(c.avg+k*c.std)*w;lv['std'+k+'_dn']=lo-(c.avg+k*c.std)*w}
+   src='fortgeschrieben (MMT '+cd.slice(8,10)+'.'+cd.slice(5,7)+'.)'}}
+ if(man){const f=mmtFactors(man,hi,lo);MF[day]=f;
   if(f.prot!=null){lv.prot_up=hi+f.prot*w;lv.prot_dn=lo-f.prot*w}
   if(f.avg!=null){lv.ext_avg_up=hi+f.avg*w;lv.ext_avg_dn=lo-f.avg*w;if(f.std!=null)for(const k of [1,2,3]){lv['std'+k+'_up']=lv.ext_avg_up+k*f.std*w;lv['std'+k+'_dn']=lv.ext_avg_dn-k*f.std*w}}
   if(f.prot!=null||f.avg!=null)src=(f.prot!=null&&f.avg!=null&&f.std!=null)?'MMT':'MMT (teilweise)'}
@@ -837,11 +868,12 @@ function sessionFrom(d,prev,extHist){ // eine Live-Session wie ivb.sessions/leve
  const R={};for(const k of LK)R[k]=lv[k]==null?null:Math.round((lv[k]-mid)/w*100);
  const m1=[];for(let m=0;m<L;m++)m1.push(m<n?[O[m],H[m],Lo[m],C[m]]:null);
  return{d,o,n,day,lv,src,T,scen,complete,c5,P,R,ext,m1,ivb:[hi,lo],mmt:src.startsWith('MMT')?1:0}}
+//</parity>
 let histN=0,liveSet=[];
 function applyLive(){ // Live-Sessions an D anhängen (vorherige Live-Einträge ersetzen)
  for(const a of ['days','mmt','scen','P'])D[a].length=histN;for(const k in D.T)D.T[k].length=histN;for(const k in D.R)D.R[k].length=histN;
  for(const s of liveSet)if(s.day)delete D.charts[s.day];
- liveSet=[];let prev=[LV.last[1],LV.last[2]],ext=LV.ext.slice();
+ liveSet=[];MF=Object.assign({},LV.mf);let prev=[LV.last[1],LV.last[2]],ext=LV.ext.slice();
  for(const d of liveDays()){const s=sessionFrom(d,prev,ext);liveSet.push(s);if(s.pending)break;
   D.days.push(s.day);D.mmt.push(s.mmt);D.scen.push(s.scen||'G');D.P.push(s.P);
   for(const k in D.T)D.T[k].push(s.T[k]??-1);for(const k in D.R)D.R[k].push(s.R[k]??null);

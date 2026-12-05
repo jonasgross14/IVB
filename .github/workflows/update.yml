@@ -52,3 +52,5 @@ jobs:
           git commit -m "Website: Daten bis $(date -u +%Y-%m-%d)"
           git pull --rebase origin main
           git push origin HEAD:main
+      - name: Abgleich Browser ↔ Python (letzte 20 Sessions)
+        run: node scripts/parity.mjs site 20

@@ -160,6 +160,21 @@ MMT zeichnet PROT und EXT symmetrisch. Ist unter ⚙️ Definitionen „MMT-Wert
 nutzen Chart und Levels an diesen Tagen die MMT-Werte, sonst die eigene Berechnung.
 Über „Referenzdatei“ lässt sich die Datei herunterladen und weitergeben.
 
+**Tage ohne Eintrag:** Die Seite schreibt die MMT-Faktoren (in IVB-Breiten) der letzten 3 Tage fort
+(`ivb/validation.py: carry_mmt`, im Browser `sessionFrom`). Das war auf den bisherigen MMT-Tagen
+genauer als die eigene Formel (EXT AVG Ø 0,12 statt 0,26 Breiten). Solche Tage heißen
+„fortgeschrieben“ und zählen nicht als MMT-Sessions. Die Validierung zeigt den Vergleich jede Nacht neu.
+
+**Nachbau des MMT-Algorithmus (Stand 21 Tage):** Gesucht wurde unter anderem mit Quantilen über
+1–20 Sessions, Fehlausbrüchen, Gegenbewegung, Close- statt Docht-Extensions (1m bis 1h) und Fenstern
+bis 24 h. Eine exakte Formel ist noch nicht gefunden (bester Treffer ≈ 0,04 Breiten bei PROT). Gesichert ist:
+Die Werte rechnen in IVB-Breiten, und das EXT-Fenster umfasst etwa 11 Sessions (der Sprung am 01.12.
+fällt mit dem Herausfallen des Ausreißers vom 19.11. zusammen).
+
+**Abgleich Browser ↔ Python:** `node scripts/parity.mjs site 20` rechnet die letzten Sessions mit dem
+Live-Rechenkern der Website nach und vergleicht Levels, Ereignis-Minuten, Szenario und Pfad mit den
+Python-Werten. Der Abgleich läuft nach jedem nächtlichen Build. Bei Abweichungen wird die Action rot.
+
 ---
 
 ## Projektstruktur

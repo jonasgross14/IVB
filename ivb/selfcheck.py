@@ -95,3 +95,28 @@ def brier(f: pd.DataFrame) -> tuple[float, float]:
     b = float(((f["p"] - f["eingetreten"]) ** 2).mean())
     base = f["eingetreten"].expanding().mean().shift().fillna(.5)
     return b, float(((base - f["eingetreten"]) ** 2).mean())
+
+
+def carry_vs_formula(levels: pd.DataFrame, ref: dict) -> pd.DataFrame:
+    """Wie nah kommen eigene Formel und Fortschreibung an die MMT-Faktoren eines Tages?
+
+    ``levels`` = eigene Levels *ohne* MMT-Ersatz. Fortschreibung = jüngste MMT-Faktoren der Vortage
+    (höchstens CARRY_DAYS alt). Fehler in IVB-Breiten, je Faktor gemittelt.
+    """
+    from .validation import last_factors, mmt_factors
+    rows = []
+    for d in sorted(ref):
+        if d not in levels.index:
+            continue
+        hi, lo = levels.at[d, "ivb_high"], levels.at[d, "ivb_low"]
+        w = hi - lo
+        if not w > 0:
+            continue
+        truth = mmt_factors(ref[d], hi, lo)
+        own = {"prot": (levels.at[d, "prot_up"] - hi) / w, "avg": (levels.at[d, "ext_avg_up"] - hi) / w,
+               "std": (levels.at[d, "std1_up"] - levels.at[d, "ext_avg_up"]) / w}
+        prev = last_factors(ref, levels, d)
+        for k, v in truth.items():
+            rows.append({"tag": d, "faktor": k, "formel": abs(own[k] - v),
+                         "fort": abs(prev[k][0] - v) if k in prev else np.nan})
+    return pd.DataFrame(rows)
