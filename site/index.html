@@ -31,7 +31,7 @@ dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:0;f
 ul.tight{margin:0;padding-left:18px}ul.tight li{margin:3px 0}
 .eq{width:100%;height:180px;margin-top:10px}
 .hl{margin:4px 0 14px}.hl h2{margin:0;font-size:clamp(22px,2.6vw,32px);line-height:1.15;text-wrap:balance}.hl .h2{color:#A6ADB8}.h3{color:var(--mut);margin:8px 0 0;font-size:15px}
-.grp{display:flex;align-items:center;gap:4px}.sess{font-weight:600;color:#C9CED6}.sess em{font-style:normal;color:var(--mut);font-weight:400}.rew{min-height:34px;padding:0 12px}.scrub[hidden]{display:none}.golive{min-height:34px;padding:0 12px;background:#FF7A3D;color:#111;border:0;border-radius:8px;font-weight:700}
+.grp{display:flex;align-items:center;gap:4px}.sess{font-weight:600;color:#C9CED6}.sess em{font-style:normal;color:var(--mut);font-weight:400}.scrub[hidden]{display:none}.golive{min-height:34px;padding:0 12px;background:#FF7A3D;color:#111;border:0;border-radius:8px;font-weight:700}
 button,select{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:8px;min-height:38px;padding:0 12px;font:inherit;cursor:pointer}
 select{max-width:min(380px,62vw)}
 .lnk{background:none;border:0;color:#9fb4c8;padding:0 4px;min-height:32px;text-decoration:underline;text-underline-offset:3px}
@@ -61,12 +61,12 @@ select{max-width:min(380px,62vw)}
 .settings[hidden]{display:none}.settings{display:flex;flex-direction:column;gap:2px;padding:4px 0}.settings .lab{color:var(--mut);font-size:13px;margin-top:4px}
 .chartbox{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column}
 .chead{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding-bottom:6px}
-.leg{display:flex;gap:16px;font-size:14px;color:#C9CED6}.sw{display:inline-block;width:16px;height:11px;border-radius:2px;margin-right:7px;vertical-align:-1px}
-.s1{background:rgba(255,255,255,.2)}.s2{background:rgba(255,255,255,.08)}
+.fleg{position:absolute;left:52px;bottom:34px;display:flex;gap:12px;font-size:12px;color:#C9CED6;pointer-events:none;z-index:3;background:rgba(21,25,34,.75);padding:2px 7px;border-radius:5px}.fleg[hidden]{display:none}.sw{display:inline-block;width:16px;height:11px;border-radius:2px;margin-right:7px;vertical-align:-1px}
+.s1{background:rgba(255,255,255,.2)}.s2{background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.22)}
 .left{margin-left:auto;display:flex;align-items:center;gap:10px;color:#C9CED6;font-size:14px;white-space:nowrap}
 .chead .seg button,.chead .grp button{min-height:34px;padding:0 10px}.seg button.on{background:#2a2f38;border-color:#8a93a2}
 .prog{width:120px;height:4px;background:#2a2f38;border-radius:2px;overflow:hidden}.prog i{display:block;height:100%;background:#C9CED6}
-.cvw{position:relative}#cv{width:100%;height:clamp(380px,calc(100vh - 230px),720px)}#ohlc{position:absolute;left:8px;top:6px;font-size:12px;color:#C9CED6;pointer-events:none;z-index:3;background:rgba(21,25,34,.75);padding:1px 6px;border-radius:5px}#ohlc span{color:#7d8591}
+.cvw{position:relative}#cv{width:100%;height:clamp(380px,calc(100vh - 230px),720px)}#ohlc{position:absolute;left:8px;top:6px;font-size:12px;white-space:nowrap;color:#C9CED6;pointer-events:none;z-index:3;background:rgba(21,25,34,.75);padding:1px 6px;border-radius:5px}#ohlc span{color:#7d8591}
 .scrub{display:flex;align-items:center;gap:8px;padding:8px 2px 0}.scrub input{flex:1;accent-color:#FF7A3D;height:30px}
 .scrub b{min-width:100px;text-align:right;font-weight:600}
 .price{display:flex;align-items:center;gap:8px;padding:3px 6px;color:#fff;font-weight:600;font-size:13px}.price:before,.price:after{content:"";flex:1;border-top:1px dashed #5d6470}
@@ -97,12 +97,11 @@ select{max-width:min(380px,62vw)}
  </aside>
  <div class='chartbox'>
   <div class='chead'>
-   <span id='sess' class='sess'></span><button id='golive' class='golive' hidden>● Zurück zu Live</button><button id='rewind' class='rew'>⏪ Session zurückspulen</button>
-   <span class='leg'><span><i class='sw s1'></i>Hälfte war hier</span><span><i class='sw s2'></i>die meisten waren hier</span></span>
+   <span id='sess' class='sess'></span><button id='golive' class='golive' hidden>● Zurück zu Live</button>
    <span class='grp seg' id='tf'><button data-v='1'>1m</button><button data-v='5'>5m</button><button data-v='15'>15m</button><button data-v='60'>1h</button></span><span class='grp'><button id='zo' aria-label='herauszoomen'>−</button><button id='zi' aria-label='hineinzoomen'>+</button><button id='zr' aria-label='ganze Session'>⤢</button></span>
    <span class='left'><span class='prog'><i id='progi'></i></span><span id='left'></span></span>
   </div>
-  <div class='cvw'><div id='cv'></div><div id='ohlc'></div></div>
+  <div class='cvw'><div id='cv'></div><div id='ohlc'></div><div id='fleg' class='fleg' hidden><span><i class='sw s1'></i>Hälfte war hier</span><span><i class='sw s2'></i>die meisten</span></div></div>
   <div class='scrub'><button id='play' aria-label='Abspielen'>▶</button><button id='mm' aria-label='5 Minuten zurück'>−5 min</button>
    <input type='range' id='m' min='15' max='390' step='1' value='120' aria-label='Uhrzeit'><button id='mp' aria-label='5 Minuten vor'>+5 min</button><b id='mt'></b></div>
  </div>
@@ -445,7 +444,7 @@ function draw(){if(!C.ch||!box.offsetParent)return;const c=C,lv=c.lv,ts=chart.ti
   else{const a=fidx(TIMES,tAt(vr.from)),b=fidx(TIMES,tAt(vr.to));ts.setVisibleLogicalRange({from:a,to:b})}}
  ser.applyOptions({lastValueVisible:!S.cut,priceLineVisible:!S.cut});
  const fb=c.fan&&c.M<390?c.fan:c.night&&c.M>=390?c.night.fan:null;
- S.fanBox=fb?[Math.min(...fb.map(r=>r[1])),Math.max(...fb.map(r=>r[5]))]:null;
+ S.fanBox=fb?[Math.min(...fb.map(r=>r[1])),Math.max(...fb.map(r=>r[5]))]:null;$('fleg').hidden=!fb;
  // Preisachse: Beschriftung für IVB und gewähltes Level der gewählten Session
  const keys=[...new Set(['ivb_high','ivb_low',S.sel])].filter(k=>lv[k]!=null),sig=c.d+'|'+keys.join()+'|'+keys.map(k=>lv[k]).join();
  if(sig!==SIG){SIG=sig;for(const k in PL)ser.removePriceLine(PL[k]);PL={};
@@ -455,10 +454,13 @@ function draw(){if(!C.ch||!box.offsetParent)return;const c=C,lv=c.lv,ts=chart.ti
   const t=lastBarT()/1000,r=dom()>390?{from:t-back,to:c.night?o+1440*60:t}:{from:o-(S.tf>5?back*.7:2*3600),to:o+(S.tf>5?back*.3:390*60)};
   ts.setVisibleRange(r);S.fitR={r,t:performance.now()}}
  OV.req&&OV.req();ohlc(null);kfor()}
+const NARROW=matchMedia('(max-width:700px)');
 function ohlc(p){const el=$('ohlc');let b=p&&p.seriesData?p.seriesData.get(ser):null;
+ el.hidden=NARROW.matches&&!b; // schmal: nur beim Antippen/Fahren über eine Kerze, sonst verdeckt es die Level-Beschriftung
+ if(el.hidden)return;
  if(!b||b.open===undefined){const d=ser.data();for(let i=d.length-1;i>=0;i--)if(d[i].open!==undefined){b=d[i];break}}
  if(!b){el.textContent='';return}const ch=b.close-b.open;
- el.innerHTML=`${new Date(b.time*1000).toLocaleString('de-DE',{weekday:'short',hour:'2-digit',minute:'2-digit',timeZone:'Europe/Berlin'})} <span>O</span> ${fmt(b.open,1)} <span>H</span> ${fmt(b.high,1)} <span>T</span> ${fmt(b.low,1)} <span>C</span> <b style="color:${ch>=0?'#D5D9DF':'#E57373'}">${fmt(b.close,1)}</b>`}
+ el.innerHTML=`${new Date(b.time*1000).toLocaleString('de-DE',{weekday:NARROW.matches?undefined:'short',hour:'2-digit',minute:'2-digit',timeZone:'Europe/Berlin'})} <span>O</span> ${fmt(b.open,1)} <span>H</span> ${fmt(b.high,1)} <span>T</span> ${fmt(b.low,1)} <span>C</span> <b style="color:${ch>=0?'#D5D9DF':'#E57373'}">${fmt(b.close,1)}</b>`}
 chart.subscribeCrosshairMove(p=>ohlc(p&&p.time?p:null));
 let rq=0;function drawSoon(){if(rq)return;rq=setTimeout(()=>{rq=0;draw()},250)}
 
@@ -468,10 +470,9 @@ function fillDays(){}
 const isLive=()=>S.day===CH[CH.length-1]&&S.M>=liveMax(S.day);
 function sessUI(){const d=S.day,c=D.charts[d];if(!c)return;const live=isLive(),sc=c.live&&!c.complete?'läuft':D.scenarios[c.scen]||'';
  $('sess').innerHTML=live?`Live <em>· Session ${dayLabel(d)}${sc?' · '+sc:''}</em>`:`Rückblick <em>· ${dayLabel(d)}${sc?' · '+sc:''} · Stand ${clock(c.o,Math.min(S.M,389))}</em>`;
- $('golive').hidden=live;$('rewind').hidden=!live;document.querySelector('.scrub').hidden=live}
+ $('golive').hidden=live;document.querySelector('.scrub').hidden=live}
 function goLive(){const d=CH[CH.length-1];S.M=390;setDay(d);S.M=liveMax(d);mi.value=S.M;render()}
 $('golive').onclick=goLive;
-$('rewind').onclick=()=>{S.M=Math.max(15,Math.min(liveMax(S.day),390)-30);mi.value=S.M;S.fit=true;render()};
 function setDay(d,keep){S.day=d;S.pinned=false;S.sel=null;S.fit=!keep;loadM1(d);const lm=liveMax(d);if(S.M>lm)S.M=lm;mi.max=lm;mi.value=S.M;mmtForm();render()}
 // Antippen der IVB-Zone einer Session im Chart: diese Session im Rückblick ab der angetippten Uhrzeit
 chart.subscribeClick(p=>{if(!p||!p.point||p.time==null)return;const t=p.time*1000,pr=ser.coordinateToPrice(p.point.y);if(pr==null)return;
