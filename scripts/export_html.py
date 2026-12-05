@@ -30,7 +30,7 @@ from ivb.levels import compute_levels  # noqa: E402
 from ivb.patterns import PatternParams, level_vs_random, with_controls  # noqa: E402
 from ivb.scenarios import SCENARIOS, TOUCH_LEVELS, build_matrices, session_events  # noqa: E402
 from ivb.sessions import build_sessions, session_bounds  # noqa: E402
-from ivb.stats import fade_at_ext, level_reactions, wilson  # noqa: E402
+from ivb.stats import level_reactions, wilson  # noqa: E402
 from ivb.validation import CARRY_DAYS, apply_mmt, compare, load_reference, mmt_factors  # noqa: E402
 from ivb import selfcheck as SC  # noqa: E402
 
@@ -96,7 +96,7 @@ def equity_svg(series: dict[str, list[float]]) -> str:
         eq = np.r_[0, np.cumsum(s)]
         pts = " ".join(f"{P + i * sx:.1f},{H - P - (v - lo) * sy:.1f}" for i, v in enumerate(eq))
         parts.append(f"<polyline points='{pts}' fill='none' stroke='{colors[k]}' stroke-width='2'/>")
-    leg = " ".join(f"<span style='color:{colors[k]}'>■ Regel {k} ({sum(s):+.1f} R)</span>" for k, s in series.items() if s)
+    leg = " ".join(f"<span style='color:{colors[k]}'>■ Regel {k} ({sum(s):+.1f} R)</span>".replace(".", ",") for k, s in series.items() if s)
     return (f"<svg viewBox='0 0 {W} {H}' class='eq' preserveAspectRatio='none'>{''.join(parts)}</svg>"
             f"<div class='note'>{leg} · x = Trade-Nr., y = kumuliert R nach Kosten (Linie = 0)</div>")
 
@@ -215,47 +215,62 @@ def main(out: Path, site: bool = False) -> None:
     scen_bars = hbars([(SCENARIOS[k], v / n_b, f"{v / n_b * 100:.0f} % · n={v} · {ci(v, n_b)}") for k, v in cnt.items()])
     lr = level_reactions(E)
     lvr = level_vs_random(mx, lv, basis)
-    rows = []
     sub_mx = mx.rows(basis)
     L = lv.loc[basis]
     W = L["ivb_width"].to_numpy(float)
+    prow, finds = [], []
     for col, mode in [("ivb_high", "res"), ("ivb_low", "sup"), ("prot_up", "res"), ("prot_dn", "sup"),
                       ("ext_avg_up", "res"), ("ext_avg_dn", "sup"), ("pd_ivb_high", "res"), ("pd_ivb_low", "sup")]:
-        for tf in (0, 5, 15):
-            r, c = with_controls(sub_mx, L[col].to_numpy(float), W, PatternParams(mode=mode, tol_pct=0.05, confirm_tf=tf))
-            k = int((r["out1"] == "Ziel").sum())
-            rows.append({"Level": LEVEL_STYLE[col][0], "Drehung": "Short" if mode == "res" else "Long",
-                         "Bestätigung": "keine" if tf == 0 else f"{tf}m-Close", "Fälle": len(r),
-                         "1R vor SL %": k / len(r) * 100 if len(r) else np.nan, "95 %-Bereich": ci(k, len(r)),
-                         "Zufall %": (c["out1"] == "Ziel").mean() * 100 if len(c) else np.nan,
-                         "Ø R nach Kosten": r["R1"].mean() if len(r) else np.nan})
+        row = {"Level": LEVEL_STYLE[col][0], "Drehung": "Short" if mode == "res" else "Long"}
+        for tf, lab in ((0, "sofort"), (5, "nach 5m-Close"), (15, "nach 15m-Close")):
+            r, _ = with_controls(sub_mx, L[col].to_numpy(float), W, PatternParams(mode=mode, tol_pct=0.05, confirm_tf=tf))
+            m, lo_, hi_ = mean_ci(r["R1"].to_numpy(float) if len(r) else np.array([]))
+            row[lab] = "–" if not len(r) else f"{m:+.2f} R ({len(r)})".replace(".", ",")
+            if verdict(len(r), lo_, hi_) in ("Vorteil belegt", "Nachteil belegt"):
+                finds.append(f"Drehung an {row['Level']} ({row['Drehung']}, Entry {lab}): {verdict(len(r), lo_, hi_)} – Ø {m:+.2f} R nach Kosten, n = {len(r)}".replace(".", ","))
+        prow.append(row)
+    lvr["Urteil"] = [("zu wenige Fälle" if n < MIN_TRADES else "hält besser als Zufall" if z >= 2 else
+                      "bricht eher als Zufall" if z <= -2 else "kein Unterschied")
+                     for n, z in zip(lvr["Berührungen"], lvr["z"].fillna(0))]
+    for _, r in lvr[lvr["Urteil"].str.contains("als Zufall")].iterrows():
+        finds.append(f"{r['Level']}: {r['Urteil']} (z = {r['z']:+.1f}, n = {r['Berührungen']:.0f})".replace(".", ","))
+    fazit = ("<ul class='tight'>" + "".join(f"<li>{esc(f)}</li>" for f in finds) + "</ul>") if finds else (
+        f"<p>Noch nichts belastbar: Bei {n_b} Sessions verhält sich kein Level und kein Muster nachweisbar anders als Zufall. "
+        "Das ist bei so wenigen Fällen zu erwarten – mit jeder eingetragenen Session wird die Aussage schärfer.</p>")
     sec["statistik"] = f"""
 <h2>Statistik · {n_b} Sessions mit MMT-Werten</h2>
 <p class='lead'>{rng}. Unter 30 Fällen sind alle Quoten grob – die 95-%-Bereiche zeigen, wie grob.</p>
-<div class='grid2'><div class='card'><h3>Wie verlief die Session? (Szenario)</h3>{scen_bars}
-<p class='note'>A keine PROT-Seite berührt · B Ausbruch mit Akzeptanz ({sc.accept_bars}×{sc.accept_tf_minutes}m-Close jenseits PROT), kein Rücklauf · C PROT gestochen, 15m-Close zurück in der IVB · D STD-2 erreicht · E beide PROT-Seiten · F Akzeptanz, danach Rücklauf · G Rest.</p></div>
-<div class='card'><h3>Fade an EXT AVG</h3>{table(fade_at_ext(E), {'EXT AVG berührt': '{:.0f}', 'Fade zurück in IVB %': '{:.0f}', 'weiter bis STD-1 %': '{:.0f}'})}
-<p class='note'>Fade = nach der ersten Berührung schließt eine 1m-Kerze wieder in der IVB.</p></div></div>
+<div class='grid2'><div class='card'><h3>Was ist schon belastbar?</h3>{fazit}
+<p class='note'>Aufgeführt wird nur, was sich mit 95 % Sicherheit von Zufall bzw. 0 R unterscheidet (ab {MIN_TRADES} Fällen).</p></div>
+<div class='card'><h3>Wie verlief die Session? (Szenario)</h3>{scen_bars}
+<p class='note'>A keine PROT-Seite berührt · B Ausbruch mit Akzeptanz ({sc.accept_bars}×{sc.accept_tf_minutes}m-Close jenseits PROT), kein Rücklauf · C PROT gestochen, 15m-Close zurück in der IVB · D STD-2 erreicht · E beide PROT-Seiten · F Akzeptanz, danach Rücklauf · G Rest.</p></div></div>
 <div class='card'><h3>Verhalten bei Berührung</h3>
 {table(lr, {'Berührt n': '{:.0f}', 'Berührt %': '{:.0f}', 'Weiter zum nächsten %': '{:.0f}', 'Zurück in IVB %': '{:.0f}', 'Median Minute': '{:.0f}'})}
 <p class='note'>„Weiter“ und „Zurück in IVB“ beziehen sich auf die Sessions, die das Level berührt haben. Median Minute ab Session-Open.</p></div>
 <div class='card'><h3>Halten die Levels besser als Zufall?</h3>
 {table(lvr, {'Berührungen': '{:.0f}', 'hält %': '{:.0f}', 'Zufall hält %': '{:.0f}', 'Vorteil pp': '{:+.0f}', 'z': '{:+.1f}'})}
 <p class='note'>Gehalten = Preis dreht 0,25 IVB-Breiten zurück, bevor er 0,25 Breiten durch das Level läuft. Zufall = dieselbe Messung an Level ± 0,25 / 0,5 Breiten. Erst ab |z| ≥ 2 ist ein Unterschied wahrscheinlich echt.</p></div>
-<div class='card'><h3>Muster: Drehung am Level</h3>
-{table(pd.DataFrame(rows), {'Fälle': '{:.0f}', '1R vor SL %': '{:.0f}', 'Zufall %': '{:.0f}', 'Ø R nach Kosten': '{:+.2f}'})}
-<p class='note'>Preis läuft bis 0,05 % an das Level, optional bestätigt ein Close zurück die Drehung; Entry zum Close, SL hinter dem Extrem + 0,05 Breiten. Zufall = dieselben Regeln an Level ± 0,25 / 0,5 Breiten.</p></div>"""
+<div class='card'><h3>Drehung am Level handeln: Ø R nach Kosten (Fälle)</h3>
+{table(pd.DataFrame(prow))}
+<p class='note'>Preis läuft bis 0,05 % an das Level; Entry sofort oder erst, wenn ein 5m- bzw. 15m-Close die Drehung bestätigt; SL hinter dem Extrem + 0,05 Breiten, Ziel 1 R.</p></div>"""
 
     # ------------------------------------------------------------------ Backtest
-    def mtable(tr):
+    def mtable(tr, cols=None):
         mrow = []
-        for rule in ["Alle", "B", "C", "D"]:
-            t = tr if rule == "Alle" or tr.empty else tr[tr["rule"] == rule]
+        for rule in ["B", "C", "D"]:
+            t = tr[tr["rule"] == rule] if len(tr) else tr
+            r = t["R"].to_numpy(float) if len(t) else np.array([])
+            m, lo_, hi_ = mean_ci(r)
             mt = metrics(t if len(t) else None)
-            mrow.append({"Regel": rule, **mt, "Ø R vor Kosten": t["R_brutto"].mean() if len(t) else np.nan})
-        return table(pd.DataFrame(mrow), {"Trades": "{:.0f}", "Trefferquote %": "{:.0f}", "Ø R": "{:+.2f}",
-                                          "Summe R": "{:+.1f}", "Profit-Faktor": "{:.2f}", "Max. Drawdown R": "{:.1f}",
-                                          "Längste Verlustserie": "{:.0f}", "Ø R vor Kosten": "{:+.2f}"})
+            mrow.append({"Regel": rule, "Trades": len(r), "Treffer %": mt.get("Trefferquote %", np.nan), "Ø R": m,
+                         "95 %-Bereich Ø R": "–" if np.isnan(lo_) else f"{lo_:+.2f} … {hi_:+.2f}".replace(".", ","),
+                         "Summe R": mt.get("Summe R", np.nan), "Max. Drawdown R": mt.get("Max. Drawdown R", np.nan),
+                         "Urteil": verdict(len(r), lo_, hi_)})
+        df_ = pd.DataFrame(mrow)
+        if cols:
+            df_ = df_[cols]
+        return table(df_, {"Trades": "{:,.0f}", "Treffer %": "{:.0f}", "Ø R": "{:+.2f}", "Summe R": "{:+.1f}",
+                           "Max. Drawdown R": "{:.1f}"})
 
     def clock(d, m):
         return f"{(lv.at[d, 'open_utc'] + pd.Timedelta(minutes=int(m))).tz_convert('Europe/Berlin'):%H:%M}"
@@ -268,32 +283,31 @@ def main(out: Path, site: bool = False) -> None:
                            "Ausstieg": tr_all["exit_reason"], "R": tr_all["R"]})
     eq = {k: (tr_all.loc[tr_all["rule"] == k, "R"].tolist() if len(tr_all) else []) for k in "BCD"}
     dkeys = [f"{x:%Y-%m-%d}" for x in tr_all["session"]] if len(tr_all) else []
+    # Vergleich: ganze Historie mit eigenen (angenäherten) Levels – nicht Teil der MMT-Statistik
+    ev0 = session_events(mx, lv0, sc, sp.ivb_minutes)
+    tr_h = run(mx, lv0, ev0, p_all, sp.ivb_minutes, days=pool)
+    tr_y = tr_h[tr_h["session"] >= pool[-365]] if len(tr_h) else tr_h
     sec["backtest"] = f"""
 <h2>Backtest · Regeln B, C, D · {n_b} MMT-Sessions</h2>
-<div class='rules'>
-<div class='card rule'><h3><span class='tag' style='background:#42A5F5'>B</span> Ausbruch mit Akzeptanz</h3>
-<dl><dt>Bedingung</dt><dd>{sc.accept_bars} aufeinanderfolgende {sc.accept_tf_minutes}m-Closes jenseits PROT (Akzeptanz)</dd>
-<dt>Entry</dt><dd>Limit an PROT beim ersten Retest nach der Akzeptanz, in Ausbruchsrichtung</dd>
-<dt>Stop</dt><dd>IVB-Rand (High bei Long, Low bei Short)</dd><dt>Ziel</dt><dd>EXT AVG derselben Seite</dd></dl></div>
-<div class='card rule'><h3><span class='tag' style='background:#FFB74D'>C</span> Gescheiterter Ausbruch</h3>
-<dl><dt>Bedingung</dt><dd>PROT gestochen, aber <b>keine</b> Akzeptanz; danach schließt eine 15m-Kerze wieder in der IVB</dd>
-<dt>Entry</dt><dd>Market zum Close dieser 15m-Kerze, gegen die Ausbruchsrichtung</dd>
-<dt>Stop</dt><dd>Extrem des Ausbruchs (Hoch bzw. Tief seit IVB-Ende)</dd><dt>Ziel</dt><dd>IVB-Mitte</dd></dl></div>
-<div class='card rule'><h3><span class='tag' style='background:#BA68C8'>D</span> Fade an EXT AVG</h3>
-<dl><dt>Bedingung</dt><dd>Preis erreicht EXT AVG</dd><dt>Entry</dt><dd>Limit an EXT AVG, gegen die Bewegung</dd>
-<dt>Stop</dt><dd>STD-1 derselben Seite</dd><dt>Ziel</dt><dd>PROT derselben Seite</dd></dl></div>
-</div>
-<div class='card'><h3>Für alle Regeln</h3><ul class='tight'>
+<div class='card'><h3>Regeln</h3><div class='scroll'><table class='wrap'><thead><tr><th>Regel</th><th>Bedingung</th><th>Entry</th><th>Stop</th><th>Ziel</th></tr></thead><tbody>
+<tr><td><span class='tag' style='background:#42A5F5'>B</span> Ausbruch mit Akzeptanz</td><td>{sc.accept_bars} aufeinanderfolgende {sc.accept_tf_minutes}m-Closes jenseits PROT</td><td>Limit an PROT beim ersten Retest, in Ausbruchsrichtung</td><td>IVB-Rand</td><td>EXT AVG</td></tr>
+<tr><td><span class='tag' style='background:#FFB74D'>C</span> Gescheiterter Ausbruch</td><td>PROT gestochen, <b>keine</b> Akzeptanz, dann 15m-Close zurück in der IVB</td><td>Market zum Close, gegen den Ausbruch</td><td>Extrem des Ausbruchs</td><td>IVB-Mitte</td></tr>
+<tr><td><span class='tag' style='background:#BA68C8'>D</span> Fade an EXT AVG</td><td>Preis erreicht EXT AVG</td><td>Limit an EXT AVG, gegen die Bewegung</td><td>STD-1</td><td>PROT</td></tr>
+</tbody></table></div>
+<details class='more'><summary>Ausführung und Kosten</summary><ul class='tight'>
 <li>Ausführung auf 1m-Kerzen. Ein Limit gilt als gefüllt, sobald eine Kerze das Level berührt.</li>
 <li>In der Entry-Minute zählt nur der Stop; SL und TP in derselben Minute = Stop (Reihenfolge in der Kerze unbekannt → vorsichtig).</li>
 <li>Eine Position zur Zeit; je Regel und Seite höchstens ein Trade pro Session; keine neuen Entries ab Minute 360 (21:30 Berliner Zeit); offen am Session-Ende → Close der letzten Minute.</li>
-<li>Kosten {p_bt.fee_pct:.3f} % Gebühr + {p_bt.slippage_pct:.3f} % Slippage je Seite, umgerechnet in R (1 R = Abstand Entry → Stop).</li>
-<li>Mindest-CRV {p_bt.min_rr:.0f} R (Abstand zum Ziel / Abstand zum Stop) – Trades darunter werden ausgelassen. Unten beide Varianten.</li></ul></div>
-<div class='grid2'><div class='card'><h3>Mit Mindest-CRV {p_bt.min_rr:.0f} R</h3>{mtable(tr_rr)}</div>
-<div class='card'><h3>Ohne Mindest-CRV</h3>{mtable(tr_all)}{equity_svg(eq)}</div></div>
-<div class='card'><h3>Alle Trades (ohne Mindest-CRV) · Zeile antippen → im Chart ansehen</h3>
-{table(tv, {"Preis": "{:,.0f}", "SL": "{:,.0f}", "TP": "{:,.0f}", "CRV": "{:.1f}", "R": "{:+.2f}"}, rowattr=lambda i: f"class='go' data-day='{dkeys[i]}'") if len(tv) else '<p>keine Trades</p>'}
-<p class='note'>Bei {n_b} Sessions sagt das Ergebnis wenig – ein einzelner Trade verschiebt die Summe deutlich. Auf der ganzen Historie (angenäherte Levels) lag B nach Kosten bei etwa −0,4 R je Trade, C leicht positiv, D um 0.</p></div>"""
+<li>Kosten {f'{p_bt.fee_pct:.3f}'.replace('.', ',')} % Gebühr + {f'{p_bt.slippage_pct:.3f}'.replace('.', ',')} % Slippage je Seite, umgerechnet in R (1 R = Abstand Entry → Stop).</li></ul></details></div>
+<div class='card'><h3>Ergebnis an den {n_b} MMT-Sessions</h3>{mtable(tr_all)}{equity_svg(eq)}
+<details class='more'><summary>Nur Trades mit CRV ≥ {p_bt.min_rr:.0f} R</summary>{mtable(tr_rr)}</details></div>
+<div class='card'><h3>Zum Vergleich: ganze Historie mit eigenen Levels</h3>
+<p class='note'>{f'{len(pool):,}'.replace(',', ' ')} Sessions seit {pool[0]:%m/%Y} mit der eigenen Level-Formel statt MMT-Werten – also angenähert, aber mit genug Trades für ein Urteil. Zählt nicht zur MMT-Statistik.</p>
+{mtable(tr_h, ["Regel", "Trades", "Treffer %", "Ø R", "95 %-Bereich Ø R", "Urteil"])}
+<h3>Nur die letzten 365 Sessions</h3>{mtable(tr_y, ["Regel", "Trades", "Treffer %", "Ø R", "95 %-Bereich Ø R", "Urteil"])}
+<p class='note'>„Vorteil belegt“ heißt: Der 95-%-Bereich des Ø R liegt ganz über 0. „Offen“ heißt: Die Trades reichen noch nicht für eine Aussage.</p></div>
+<div class='card'><h3>Alle Trades an MMT-Sessions · Zeile antippen → im Chart ansehen</h3>
+{table(tv, {"Preis": "{:,.0f}", "SL": "{:,.0f}", "TP": "{:,.0f}", "CRV": "{:.1f}", "R": "{:+.2f}"}, rowattr=lambda i: f"class='go' data-day='{dkeys[i]}'") if len(tv) else '<p>keine Trades</p>'}</div>"""
 
     # ------------------------------------------------------------------ Sessions
     srows = pd.DataFrame({"Datum": [day(x) for x in basis], "Szenario": E["scenario"].map(SCENARIOS).values,
@@ -375,6 +389,24 @@ def carry_html(cf: pd.DataFrame) -> str:
     return t
 
 
+MIN_TRADES = 10
+
+
+def mean_ci(r: np.ndarray) -> tuple[float, float, float]:
+    """Mittelwert und 95-%-Bereich (Normalnäherung) – NaN, wenn zu wenig Werte."""
+    r = r[np.isfinite(r)] if len(r) else r
+    if len(r) < 2:
+        return (float(r.mean()) if len(r) else np.nan), np.nan, np.nan
+    m, h = float(r.mean()), 1.96 * float(r.std(ddof=1)) / np.sqrt(len(r))
+    return m, m - h, m + h
+
+
+def verdict(n: int, lo: float, hi: float) -> str:
+    if n < MIN_TRADES or np.isnan(lo):
+        return "zu wenige Trades"
+    return "Vorteil belegt" if lo > 0 else "Nachteil belegt" if hi < 0 else "offen"
+
+
 def selfcheck_html(path, T, ismmt, cf=None) -> str:
     """Abschnitt „Selbstkontrolle": wie gut Korridor und Level-Quoten bisher getroffen haben."""
     n = len(path)
@@ -453,6 +485,7 @@ nav a.on{background:var(--acc);color:#111;font-weight:600}
 main{padding:14px max(2vw,12px) 60px;max-width:1600px;margin:auto}
 h2{font-size:24px;line-height:1.2;margin:4px 0 8px}h3{font-size:16px;margin:0 0 8px}
 .lead{color:#C9CED6}.note{color:var(--mut);font-size:13px}.mut{color:var(--mut)}
+details.more{margin-top:10px}table.wrap td{white-space:normal;vertical-align:top}details.more>summary{cursor:pointer;color:var(--mut);font-size:13px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:12px 0}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:12px}.grid2 .card{margin:0}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}
