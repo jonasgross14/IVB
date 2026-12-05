@@ -1,0 +1,6 @@
+{
+  "name": "ivb",
+  "private": true,
+  "description": "Deploy der Website auf Cloudflare Workers",
+  "devDependencies": { "wrangler": "^4.171.0" }
+}

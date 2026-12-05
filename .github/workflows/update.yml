@@ -6,6 +6,7 @@ on:
   schedule:
     - cron: "23 2 * * *"    # 02:23 UTC – Binance veröffentlicht die Tagesdatei des Vortags in der Nacht
     - cron: "47 8 * * *"    # zweiter Versuch, falls die Datei um 02:23 noch fehlte
+    - cron: "17 22 * * *"   # nach Session-Ende: eingetragene MMT-Werte des Tages übernehmen
   workflow_dispatch: {}
   push:
     branches: [main]
@@ -36,13 +37,17 @@ jobs:
           path: data
           key: binance-${{ github.run_id }}
           restore-keys: binance-
+      - name: Auf der Website gespeicherte MMT-Werte übernehmen
+        run: python scripts/pull_mmt.py
+        env:
+          MMT_API: https://ivb.jonas-gross97.workers.dev/api/mmt
       - run: python scripts/update_data.py
       - run: python scripts/export_html.py --site site
       - name: Website committen (nur wenn sich etwas geändert hat)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add site
+          git add site reference
           if git diff --cached --quiet; then echo "keine Änderung"; exit 0; fi
           git commit -m "Website: Daten bis $(date -u +%Y-%m-%d)"
           git pull --rebase origin main

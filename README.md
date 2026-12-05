@@ -183,3 +183,11 @@ ivb_dashboard/
 ```
 
 Tests: `python -m pytest -q tests`
+
+## MMT-Werte eintragen (dauerhaft)
+
+Im Chart links unten „MMT-Werte für … eintragen" öffnen, die Levels aus dem MMT-Indikator eintragen, „Speichern".
+Die Werte landen im Cloudflare-Speicher (`/api/mmt`, Worker in `worker/index.js`), gelten sofort auf jedem Gerät und
+werden vom nächtlichen Lauf (`scripts/pull_mmt.py`) in `reference/mmt_reference.yaml` übernommen.
+Schreiben ist mit einer PIN geschützt: in Cloudflare unter *Workers & Pages → ivb → Settings → Variables and Secrets*
+ein Secret namens `PIN` anlegen.

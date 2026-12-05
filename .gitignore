@@ -2,3 +2,6 @@
 /export/
 __pycache__/
 .pytest_cache/
+/node_modules/
+.dev.vars
+/.wrangler/

@@ -1,7 +1,8 @@
-// Cloudflare Worker, der nur die fertige Website aus site/ ausliefert (kein eigener Code).
-// "name" muss dem Namen des Workers im Cloudflare-Dashboard entsprechen.
 {
+  // Website (site/) plus kleiner Worker für /api/mmt; der KV-Speicher wird beim ersten Deploy automatisch angelegt.
   "name": "ivb",
   "compatibility_date": "2025-09-01",
-  "assets": { "directory": "./site" }
+  "main": "worker/index.js",
+  "assets": { "directory": "./site", "binding": "ASSETS" },
+  "kv_namespaces": [{ "binding": "MMT" }]
 }
