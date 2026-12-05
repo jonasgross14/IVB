@@ -1,9 +1,7 @@
-"""Tests: Akzeptanz-Erkennung, Szenario-Baum, Status ohne Blick in die Zukunft, SL/TP in derselben Minute."""
+"""Tests: Akzeptanz-Erkennung, Szenario-Baum, Status ohne Blick in die Zukunft."""
 import numpy as np
 import pandas as pd
-import pytest
 
-from ivb.backtest import BTParams, _simulate, metrics, run
 from ivb.config import ScenarioParams
 from ivb.scenarios import Matrices, classify, session_events, status_at
 
@@ -83,31 +81,3 @@ def test_status_uses_only_known_events():
     assert status_at(ev, 30).iloc[0]["acc"] == np.False_         # Akzeptanz erst bei m=44
     assert status_at(ev, 45).iloc[0]["acc"] == np.True_
     assert status_at(ev, 15).iloc[0]["side"] == "keine"
-
-
-def test_sl_and_tp_in_same_minute_is_sl():
-    o = np.array([100.0, 100.0, 100.0])
-    h = np.array([100.5, 100.5, 111.0])   # Minute 2: TP 110 …
-    l = np.array([99.5, 99.5, 89.0])      # … und SL 90 in derselben Minute
-    c = np.array([100.0, 100.0, 100.0])
-    m, px, why = _simulate(o, h, l, c, 0, 100.0, 90.0, 110.0, True, 1)
-    assert (m, px, why) == (2, 90.0, "SL")
-
-
-def test_entry_minute_only_checks_sl():
-    o = np.array([100.0, 101.0]); h = np.array([111.0, 101.5]); l = np.array([99.9, 100.5]); c = np.array([101.0, 101.0])
-    m, px, why = _simulate(o, h, l, c, 0, 100.0, 90.0, 110.0, True, 1)
-    assert why == "Session-Ende" and m == 1
-
-
-def test_costs_in_r_and_metrics():
-    close = path([(0, 105), (14, 105), (30, 118), (60, 118), (75, 114.9), (120, 130), (389, 130)])
-    mx = mx_from_close(close, 0.1)
-    lv = levels()
-    ev = session_events(mx, lv, ScenarioParams())
-    tr = run(mx, lv, ev, BTParams(rules=("B",), min_rr_enabled=False, fee_pct=0.0, slippage_pct=0.0))
-    assert len(tr) == 1 and tr.iloc[0]["exit_reason"] == "TP"
-    assert tr.iloc[0]["R"] == pytest.approx((125 - 115) / (115 - 110))
-    tr2 = run(mx, lv, ev, BTParams(rules=("B",), min_rr_enabled=False, fee_pct=0.1, slippage_pct=0.0))
-    assert tr2.iloc[0]["R"] < tr.iloc[0]["R"]
-    assert metrics(tr)["Trades"] == 1

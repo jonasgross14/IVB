@@ -41,14 +41,6 @@ stats:
   min_cases: 30                   # darunter Warnung
   confluence_usd: 150             # PD-Level innerhalb X $ von EXT AVG
 
-backtest:
-  in_sample_end: "2023-12-31"
-  fee_pct: 0.015                  # pro Seite, %
-  slippage_pct: 0.01              # pro Seite, %
-  min_rr: 2.0
-  min_rr_enabled: true
-  last_entry: "15:30"             # keine neuen Entries danach (Session-Zeit)
-
 display:
   tz: Europe/Berlin               # Zeitachse der Charts
   chart_tf_minutes: 5

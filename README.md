@@ -1,7 +1,7 @@
 # IVB-Dashboard · BTCUSDT-Perps
 
 Website für das IVB-Setup (Initial Value Balance) auf BTCUSDT (Binance USDⓈ-M Futures, 1m-Kerzen ab 2020):
-Live-Chart mit allen Levels, Quoten für die nächsten Levels, Statistik, Backtest und Selbstkontrolle.
+Live-Chart mit allen Levels, Quoten für die nächsten Levels, Wahrscheinlichkeiten rund um die IVB, Statistik und Selbstkontrolle.
 
 **Adresse:** `https://ivb.jonas-gross97.workers.dev` (Cloudflare Worker `ivb`, kostenlos).
 
@@ -25,8 +25,8 @@ ansehen mit `python -m http.server -d site`. Tests: `pip install -r requirements
 | Reiter | Inhalt |
 |---|---|
 | **Chart** | Live-Kerzen (1m/5m/15m/1h) mit allen Levels jeder Session, IVB-Zone und grauem Korridor (wohin sich die letzten 100 Sessions ab dieser Uhrzeit bewegt haben). Rechts die zwei nächsten Levels mit Quote bis Session-Ende, nach Session-Ende die Session-Bilanz. IVB-Zone antippen → Rückblick mit Regler, ohne Blick in die Zukunft. Unten: MMT-Werte eintragen. |
-| **Statistik** | Nur MMT-Sessions: „Was ist schon belastbar?“, Szenarien A–G, Verhalten an jedem Level, Levels gegen Zufall, Drehung am Level in R nach Kosten. |
-| **Backtest** | Regeln B, C, D an den MMT-Sessions, mit 95-%-Bereich und Urteil; zum Vergleich die ganze Historie und die letzten 365 Sessions mit eigenen Levels. „Stop und Ziel aus den Daten“: nur der Einstieg zählt, Stop und Ziel werden in IVB-Breiten durchprobiert (gewählt auf älteren Sessions, geprüft auf dem letzten Jahr, `ivb/excursion.py`). Trade antippen → im Chart. |
+| **Wahrscheinlichkeiten** | Ganze Historie (IVB ist exakt wie MMT): Was passiert, wenn der Preis die IVB verlässt (Rückkehr, Gegenseite, Close-Lage – je nach Tiefe des Ausbruchs, filterbar nach Zeitraum und Ausbruchszeit)? Wie weit läuft er (Kurve und „nach x Breiten auch y“)? Wo dreht er (Umkehrquote am Level gegen daneben)? `ivb/probability.py` |
+| **Statistik** | Nur MMT-Sessions: „Was ist schon belastbar?“, Szenarien A–G, Verhalten an jedem Level, Levels gegen Zufall. |
 | **Sessions** | Alle Sessions im Chart, Filter nach Szenario. |
 | **Validierung** | Eigene Levels gegen MMT, Selbstkontrolle von Korridor und Quoten (jede Nacht ohne Blick in die Zukunft nachgerechnet). |
 
@@ -34,8 +34,9 @@ ansehen mit `python -m http.server -d site`. Tests: `pip install -r requirements
 
 ## Datenbasis
 
-* **Statistik und Backtest:** nur Sessions mit eingetragenen MMT-Werten (die ganze Historie nur als
-  gekennzeichneter Vergleich).
+* **Statistik:** nur Sessions mit eingetragenen MMT-Werten.
+* **Wahrscheinlichkeiten:** ganze Historie, weil sie nur auf IVB und Kursverlauf beruhen (IVB stimmt mit MMT
+  exakt überein). Der Abschnitt „Wo dreht der Preis?“ nutzt für PROT/EXT/STD die eigene Formel.
 * **Quoten in „Nächste Levels“:** aus den letzten 100 Sessions. Auf den MMT-Tagen geprüft, treffen sie
   besser als Quoten nur aus MMT-Sessions (Brier 0,070 statt 0,079, pauschal 0,080). Standard wird jede Nacht
   automatisch die Quelle, die in der Selbstkontrolle besser trifft – „nur MMT“ frühestens ab 30 MMT-Sessions.
@@ -107,8 +108,7 @@ ivb/
   levels.py              PROT, EXT AVG/STD, PD IVB (ohne Look-ahead)
   scenarios.py           Minuten-Matrizen, Ereignisse, Szenarien
   stats.py, patterns.py  Statistik, Muster gegen Zufall
-  backtest.py            Regeln B/C/D auf 1m-Kerzen
-  excursion.py           Stop und Ziel aus den Daten (MFE/MAE, Stop×Ziel-Raster)
+  probability.py         Ausbruch, Rückkehr, Reichweite, Wendepunkte (Wahrscheinlichkeiten)
   validation.py          MMT-Werte laden, einsetzen, fortschreiben
   selfcheck.py           Selbstkontrolle von Korridor und Quoten
   style.py               Farben und Labels der Levels

@@ -162,7 +162,7 @@ def session_events(mx: Matrices, lv: pd.DataFrame, sc: ScenarioParams, ivb_minut
         j = _first_true(m)
         out[f"t_back15_{side}"] = np.where(j >= 0, cols15[np.maximum(j, 0)], NA)
 
-    # Extrem der Session nach IVB (für Backtest-Regel C)
+    # Extrem der Session nach IVB
     out["complete"] = lv["complete"].to_numpy(bool) if "complete" in lv else True
     out["scenario"] = classify(out)
     out["ext_level_up"] = _ladder_reached(out, "up", length)
