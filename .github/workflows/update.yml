@@ -9,7 +9,7 @@ on:
   workflow_dispatch: {}
   push:
     branches: [main]
-    paths: ["ivb/**", "scripts/**", "reference/**", "config.yaml", ".github/workflows/update.yml"]
+    paths: ["ivb/**", "scripts/**", "reference/**", "config.yaml", "requirements-site.txt", ".github/workflows/update.yml"]
 
 permissions:
   contents: write
