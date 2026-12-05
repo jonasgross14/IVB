@@ -209,3 +209,20 @@
   pd_ivb_high: 53762.0
   pd_ivb_mid: 53191.0
   pd_ivb_low: 52620.0
+'2026-12-05':
+  ivb_high: 43584.4
+  ivb_mid: 43189.9
+  ivb_low: 42795.3
+  prot_up: 44001.7
+  prot_dn: 42378.0
+  ext_avg_up: 44668.5
+  ext_avg_dn: 41711.2
+  std1_up: 45475.2
+  std1_dn: 40904.5
+  std2_up: 46282.0
+  std2_dn: 40097.7
+  std3_up: 47088.8
+  std3_dn: 39290.9
+  pd_ivb_high: 52169.5
+  pd_ivb_mid: 51716.7
+  pd_ivb_low: 51263.8
