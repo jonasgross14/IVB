@@ -373,7 +373,7 @@ CHART_HTML = """
   <div class='chead'>
    <div class='grp'><button id='prev' aria-label='Tag zurück'>‹</button><select id='day'></select><button id='next' aria-label='Tag vor'>›</button></div>
    <span class='leg'><span><i class='sw s1'></i>Hälfte war hier</span><span><i class='sw s2'></i>die meisten waren hier</span></span>
-   <span class='grp seg' id='tf'><button data-v='1'>1m</button><button data-v='5'>5m</button></span><span class='grp'><button id='zo' aria-label='herauszoomen'>−</button><button id='zi' aria-label='hineinzoomen'>+</button><button id='zr' aria-label='ganze Session'>⤢</button></span>
+   <span class='grp seg' id='tf'><button data-v='1'>1m</button><button data-v='5'>5m</button><button data-v='15'>15m</button><button data-v='60'>1h</button></span><span class='grp'><button id='zo' aria-label='herauszoomen'>−</button><button id='zi' aria-label='hineinzoomen'>+</button><button id='zr' aria-label='ganze Session'>⤢</button></span>
    <span class='left'><span class='prog'><i id='progi'></i></span><span id='left'></span></span>
   </div>
   <div class='cvw'><div id='cv'></div><div id='ohlc'></div></div>
@@ -601,20 +601,32 @@ const OV={draw:null,attached(p){this.req=p.requestUpdate},updateAllViews(){},
  paneViews(){return[{zOrder:()=>'bottom',renderer:()=>({draw(){},drawBackground(tg){tg.useMediaCoordinateSpace(({context:cx,mediaSize:sz})=>{if(OV.draw)OV.draw(cx,sz,true)})}})},
   {zOrder:()=>'top',renderer:()=>({draw(tg){tg.useMediaCoordinateSpace(({context:cx,mediaSize:sz})=>{if(OV.draw)OV.draw(cx,sz,false)})}})}]}};
 ser.attachPrimitive(OV);
-function overlay(cx,sz,bg){const c=C;if(!c.ch)return;const o=c.ch.o/1000,M=c.M,lv=c.lv,Y=v=>ser.priceToCoordinate(v),X=m=>xOf(o+m*60);
- const x0=X(0),x1=X(390);
- if(bg){if(x0!=null&&x1!=null){const yh=Y(lv.ivb_high),yl=Y(lv.ivb_low);
-   cx.fillStyle='rgba(255,255,255,.022)';cx.fillRect(x0,0,x1-x0,sz.height);
-   if(yh!=null&&yl!=null){cx.fillStyle='rgba(242,183,5,.06)';cx.fillRect(x0,yh,x1-x0,yl-yh)}}
+const DASH={solid:[],dash:[6,4],dot:[2,3]};
+function overlay(cx,sz,bg){const c=C;if(!c.ch||TIMES.length<2)return;const o=c.ch.o/1000,M=c.M,Y=v=>ser.priceToCoordinate(v),X=m=>xOf(o+m*60);
+ const tA=TIMES[0]*1000,tB=TIMES[TIMES.length-1]*1000,cutMs=S.cut?c.ch.o+M*6e4:Infinity,W=sz.width;
+ // alle MMT-Sessions im sichtbaren Bereich: Levels jeweils von IVB-Ende bis zur nächsten Session
+ const segs=[];for(const d of CH){const ch=D.charts[d];if(!ch||!ch.lv)continue;const a=ch.o+LV.ivb*6e4;if(a>=cutMs||a>tB)continue;
+  let b=Math.min(ch.o+864e5,tB+6e4,cutMs);if(b<tA)continue;const xa=xOf(a/1000),xb=xOf(b/1000);if(xa==null||xb==null||xb<0||xa>W)continue;segs.push({d,ch,xa,xb,sel:d===c.d})}
+ if(bg){for(const s of segs){const x0=xOf(s.ch.o/1000),x1=xOf(Math.min(s.ch.o+390*6e4,cutMs)/1000),yh=Y(s.ch.lv.ivb_high),yl=Y(s.ch.lv.ivb_low);
+   if(x0==null||x1==null)continue;cx.fillStyle=s.sel?'rgba(255,255,255,.03)':'rgba(255,255,255,.015)';cx.fillRect(x0,0,x1-x0,sz.height);
+   if(yh!=null&&yl!=null){cx.fillStyle='rgba(242,183,5,.07)';cx.fillRect(x0,yh,x1-x0,yl-yh)}}
   if(c.fan&&M<390){const f=c.fan,xs=f.map((r,i)=>i?X(r[0]*5+5):X(M));if(xs.every(v=>v!=null)){
    const band=(a,b,col)=>{cx.beginPath();f.forEach((r,i)=>i?cx.lineTo(xs[i],Y(r[a])):cx.moveTo(xs[i],Y(r[a])));for(let i=f.length-1;i>=0;i--)cx.lineTo(xs[i],Y(f[i][b]));cx.closePath();cx.fillStyle=col;cx.fill()};
    band(1,5,'rgba(255,255,255,.07)');band(2,4,'rgba(255,255,255,.13)')}}
   return}
- cx.font='11.5px Inter,system-ui,sans-serif';cx.lineWidth=1;
- if(x0!=null&&x0>0){cx.strokeStyle='#3a404c';cx.beginPath();cx.moveTo(Math.round(x0)+.5,0);cx.lineTo(Math.round(x0)+.5,sz.height);cx.stroke()}
- if(x1!=null&&x1<sz.width&&(c.ch.complete||!c.ch.live)){cx.strokeStyle='#3a404c';cx.beginPath();cx.moveTo(Math.round(x1)+.5,0);cx.lineTo(Math.round(x1)+.5,sz.height);cx.stroke();cx.fillStyle='#7d8591';cx.textAlign='left';cx.fillText('Session-Ende',x1+5,sz.height-8)}
+ cx.font='11px Inter,system-ui,sans-serif';
+ const lab=[];const lastSeg=segs.reduce((m,s)=>!m||s.xb>m.xb?s:m,null);
+ for(const s of segs){const xa=Math.max(-1,s.xa),xb=Math.min(W+1,s.xb);
+  for(const k of LK){const v=s.ch.lv[k];if(v==null)continue;const y=Y(v);if(y==null||y<-2||y>sz.height+2)continue;
+   const st=D.style[k],sel=s.sel&&k===S.sel;cx.strokeStyle=sel?'#FF7A3D':st[1];cx.lineWidth=sel?2:k.startsWith('ivb_')&&k!=='ivb_mid'?1.4:1;cx.globalAlpha=s.sel?1:.75;
+   cx.setLineDash(sel?[]:DASH[st[2]]||[]);cx.beginPath();cx.moveTo(xa,Math.round(y)+.5);cx.lineTo(xb,Math.round(y)+.5);cx.stroke();cx.setLineDash([]);cx.globalAlpha=1;
+   if(s===lastSeg)lab.push({y,t:st[0]+' '+fmt(v),col:sel?'#FF7A3D':st[1],x:xb})}}
+ // Beschriftungen am rechten Ende des jüngsten sichtbaren Abschnitts, ohne Überlappung
+ lab.sort((a,b)=>a.y-b.y);for(let i=1;i<lab.length;i++)if(lab[i].y-lab[i-1].y<13)lab[i].y=lab[i-1].y+13;
+ cx.textAlign='right';for(const l of lab){const x=Math.min(l.x,W)-4,w=cx.measureText(l.t).width+6;cx.fillStyle='rgba(21,25,34,.8)';cx.fillRect(x-w+3,l.y-11,w,12);cx.fillStyle=l.col;cx.fillText(l.t,x,l.y-2)}
+ cx.lineWidth=1;
  if(S.cut){const x=X(M),yp=Y(c.price);if(x!=null){cx.strokeStyle='#8a919c';cx.setLineDash([3,4]);cx.beginPath();cx.moveTo(Math.round(x)+.5,0);cx.lineTo(Math.round(x)+.5,sz.height);cx.stroke();cx.setLineDash([]);
-  cx.fillStyle='#C9CED6';cx.textAlign='center';cx.fillText('Stand '+clock(c.ch.o,M),x,sz.height-8);if(yp!=null){cx.fillStyle='#fff';cx.beginPath();cx.arc(x,yp,3.5,0,7);cx.fill()}}}
+  cx.fillStyle='#C9CED6';cx.textAlign='center';cx.font='11.5px Inter,system-ui,sans-serif';cx.fillText('Stand '+clock(c.ch.o,M),x,sz.height-8);if(yp!=null){cx.fillStyle='#fff';cx.beginPath();cx.arc(x,yp,3.5,0,7);cx.fill()}}}
  if(S.tr)for(const t of c.ch.tr){if(S.cut&&t.em>=M&&!S.ghost)continue;const xa=X(t.em),xb=X(Math.max(t.xm,t.em+3)),ya=Y(t.e),yb=Y(t.x);if(xa==null||xb==null||ya==null||yb==null)continue;
   const long=t.s==='Long',col=t.R>0?'#81C784':'#E57373';cx.strokeStyle=col;cx.lineWidth=1.6;cx.beginPath();cx.moveTo(xa,ya);cx.lineTo(xb,yb);cx.stroke();
   cx.fillStyle=col;cx.beginPath();if(long){cx.moveTo(xa,ya);cx.lineTo(xa-6,ya+10);cx.lineTo(xa+6,ya+10)}else{cx.moveTo(xa,ya);cx.lineTo(xa-6,ya-10);cx.lineTo(xa+6,ya-10)}cx.fill();
@@ -627,40 +639,64 @@ function tailOn(d){const ch=D.charts[d];return!!ch&&d===CH[CH.length-1]&&!(ch.li
 function dom(d=S.day){if(!tailOn(d))return 390;const ch=D.charts[d],t=lastBarT();return t?Math.max(390,Math.min(1455,Math.round((t-ch.o)/6e4)+1)):390}
 function tailPrice(){const t=lastBarT();return S.form&&S.form.t===t?S.form.b[3]:bars1[t]?bars1[t][3]:null}
 function hasLive(d){const ch=D.charts[d];return!!ch&&(ch.live||d===CH[CH.length-1])}
-// Kerzen für den gewählten Tag: Session aus Historie/Live + davor/danach die Live-Minuten
+// Kerzen-Historie direkt von Binance, je Zeiteinheit ein zusammenhängender Bereich; beim Zurückscrollen wird nachgeladen
+const TFI={1:'1m',5:'5m',15:'15m',60:'1h'},K={},KR={};
+async function kget(tf,end){const src=liveSrc?SRC.find(s=>s[1]===liveSrc):SRC[0];const r=await fetch(`${src[0]}?symbol=BTCUSDT&interval=${TFI[tf]}&limit=1000&endTime=${end-1}`);if(!r.ok)throw Error('HTTP '+r.status);
+ const a=await r.json(),m=K[tf]||(K[tf]=new Map()),now=Date.now();let lo=Infinity;for(const k of a){lo=Math.min(lo,k[0]);if(k[0]+tf*6e4<=now)m.set(k[0],[+k[1],+k[2],+k[3],+k[4]])}return a.length?lo:null}
+async function kensure(tf,from,to){let R=KR[tf];if(R&&R.busy)return false;const gap=tf*6e4*900;
+ if(!R||to>R.to+gap||to<R.from){K[tf]=new Map();R=KR[tf]={from:to,to}}
+ if(R.from<=from||R.done)return false;R.busy=true;
+ try{let end=R.from;for(let i=0;i<4&&end>from;i++){const lo=await kget(tf,end);if(lo==null||lo>=end){R.done=true;break}end=lo;R.from=lo}}
+ catch(e){R.err=1}finally{R.busy=false}return true}
+async function kfor(){const c=C;if(!c.ch)return;const tf=S.tf,o=c.ch.o,now=Date.now(),latest=hasLive(c.d);
+ const to=latest?now:Math.min(now,o+864e5),from=o-(tf===1?1:tf===5?3:tf===15?8:30)*864e5;
+ if(await kensure(tf,from,to))draw()}
+async function kolder(){const tf=S.tf,R=KR[tf];if(!R||R.busy||R.done)return;R.busy=true;
+ try{const lo=await kget(tf,R.from);if(lo==null||lo>=R.from)R.done=true;else R.from=Math.min(R.from,lo)}catch(e){}finally{R.busy=false}draw()}
+chart.timeScale().subscribeVisibleLogicalRangeChange(r=>{if(r&&r.from<40&&!S.fit)kolder()});
+// Kerzen: Binance-Historie + Session-Minuten (Historie/Live) + laufende Kerze; im Rückblick ist alles nach dem Stand blass/leer
 function series(){const c=C,ch=c.ch,d=c.d,o=ch.o,M=c.M,tf=S.tf,step=tf*6e4;
+ const replay=M<liveMax(d),cut=replay?o+M*6e4:Infinity;S.cut=replay;
  const min=new Map();
  if(ch.m1)ch.m1.forEach((b,m)=>{if(b)min.set(o+m*6e4,b)});
- if(hasLive(d)){const a=o-6*36e5,b=o+1455*6e4;for(const k in bars1){const t=+k;if(t>=a&&t<b)min.set(t,bars1[k])}if(S.form&&S.form.t>=a&&S.form.t<b)min.set(S.form.t,S.form.b)}
- const replay=M<liveMax(d)||(M<390&&!ch.live),cut=replay?o+M*6e4:Infinity;S.cut=replay;
- const out=[],bk=new Map();
- if(!min.size||(tf===5&&!ch.m1&&!hasLive(d))){ // nur 5m-Historie
-  ch.c.forEach((b,k)=>{if(b)bk.set(o+k*3e5,{p:o+k*3e5+3e5<=cut?[b]:[],g:o+k*3e5+3e5<=cut?[]:[b]})})}
- else for(const [t,b] of [...min.entries()].sort((x,y)=>x[0]-y[0])){const s=Math.floor((t-o)/step)*step+o;let e=bk.get(s);if(!e)bk.set(s,e={p:[],g:[]});(t<cut?e.p:e.g).push(b)}
- for(let m=0;m<390;m+=tf){const s=o+m*6e4;if(!bk.has(s))bk.set(s,{p:[],g:[]})}
+ for(const k in bars1)min.set(+k,bars1[k]);if(S.form)min.set(S.form.t,S.form.b);
+ const kk=K[tf]||new Map();let lastK=-Infinity;for(const t of kk.keys())if(t>lastK)lastK=t;
+ const bk=new Map();
+ for(const [t,b] of kk)bk.set(t,t+step<=cut?{p:[b],g:[]}:t>=cut?{p:[],g:[b]}:{p:[],g:[],k:b});
+ if(!kk.size&&!min.size)ch.c.forEach((b,k)=>{if(b){const t=o+k*3e5;bk.set(t,t+3e5<=cut?{p:[b],g:[]}:{p:[],g:[b]})}});
+ const mb=new Map();for(const [t,b] of min){const s=Math.floor(t/step)*step,e=bk.get(s);if(e&&!e.k&&s<=lastK&&!(s<cut&&cut<s+step))continue;
+  let m=mb.get(s);if(!m)mb.set(s,m={p:[],g:[],l:[]});m.l.push([t,b])}
+ for(const [s,m] of mb){m.l.sort((x,y)=>x[0]-y[0]);for(const [t,b] of m.l)(t<cut?m.p:m.g).push(b);delete m.l;bk.set(s,m)}
+ for(const [s,e] of bk)if(e.k&&!e.p.length&&!e.g.length)e.p.push(e.k);
+ if(!(ch.complete||!ch.live)||replay)for(let m=0;m<390;m+=tf){const s=Math.floor((o+m*6e4)/step)*step;if(!bk.has(s))bk.set(s,{p:[],g:[]})}
+ const out=[];
  for(const [s,e] of [...bk.entries()].sort((x,y)=>x[0]-y[0])){const time=s/1000;
   if(e.p.length){const b=agg(e.p);out.push({time,open:b[0],high:b[1],low:b[2],close:b[3]})}
   else if(e.g.length&&S.ghost){const b=agg(e.g);out.push({time,open:b[0],high:b[1],low:b[2],close:b[3],color:GH,wickColor:GH})}
   else out.push({time})}
- // Whitespace am Ende entfernen, außer innerhalb der laufenden Session (Platz für den Fächer)
  const endKeep=replay||(ch.live&&!ch.complete)?(o+390*6e4)/1000:0;while(out.length&&out[out.length-1].open===undefined&&out[out.length-1].time>=endKeep)out.pop();
  return out}
+function fidx(T,t){const n=T.length;if(!n)return 0;if(t<=T[0])return 0;if(t>=T[n-1])return n-1+(t-T[n-1])/((T[n-1]-(T[n-2]??T[n-1]-60))||60);let lo=0,hi=n-1;while(hi-lo>1){const m=(lo+hi)>>1;if(T[m]<=t)lo=m;else hi=m}return lo+(t-T[lo])/(T[hi]-T[lo])}
 let PL={},SIG='';
-function draw(){if(!C.ch||!box.offsetParent)return;const c=C,lv=c.lv;
+function draw(){if(!C.ch||!box.offsetParent)return;const c=C,lv=c.lv,ts=chart.timeScale();
+ const old=TIMES,vr=ts.getVisibleLogicalRange();
+ const tAt=i=>{const n=old.length;if(!n)return null;if(i<=0)return old[0]+i*(old[1]-old[0]||60);if(i>=n-1)return old[n-1]+(i-n+1)*(old[n-1]-old[n-2]||60);const a=Math.floor(i);return old[a]+(i-a)*(old[a+1]-old[a])};
+ const atRight=vr&&old.length&&vr.to>=old.length-2,tf0=draw.tf;draw.tf=S.tf;
  const data=series();TIMES=data.map(x=>x.time);ser.setData(data);
- const has=data.filter(x=>x.open!==undefined);ser.applyOptions({lastValueVisible:!S.cut,priceLineVisible:!S.cut});
- // Fächer-Ausdehnung für die Auto-Skalierung
+ if(!S.fit&&vr&&old.length){const w=vr.to-vr.from;
+  if(atRight&&tf0===S.tf){const last=TIMES.length-1+(vr.to-(old.length-1));ts.setVisibleLogicalRange({from:last-w,to:last})}
+  else{const a=fidx(TIMES,tAt(vr.from)),b=fidx(TIMES,tAt(vr.to));ts.setVisibleLogicalRange({from:a,to:b})}}
+ ser.applyOptions({lastValueVisible:!S.cut,priceLineVisible:!S.cut});
  S.fanBox=c.fan&&c.M<390?[Math.min(...c.fan.map(r=>r[1])),Math.max(...c.fan.map(r=>r[5]))]:null;
- // Levels als Preislinien
- const keys=S.all?LK.filter(k=>lv[k]!=null):[...new Set(['ivb_high','ivb_low',...(c.cards||[])])],sig=c.d+'|'+keys.join()+'|'+S.sel+'|'+keys.map(k=>lv[k]).join()+'|'+keys.map(k=>c.L[k]&&c.L[k].hit).join();
+ // Preisachse: Beschriftung für IVB und gewähltes Level der gewählten Session
+ const keys=[...new Set(['ivb_high','ivb_low',S.sel])].filter(k=>lv[k]!=null),sig=c.d+'|'+keys.join()+'|'+keys.map(k=>lv[k]).join();
  if(sig!==SIG){SIG=sig;for(const k in PL)ser.removePriceLine(PL[k]);PL={};
-  for(const k of keys){const v=lv[k];if(v==null)continue;const sel=k===S.sel,ivb=k==='ivb_high'||k==='ivb_low',r=c.L[k],st=D.style[k];
-   const col=sel?'#FF7A3D':S.all?st[1]:ivb?'rgba(242,183,5,.8)':'#AEB4BE';
-   PL[k]=ser.createPriceLine({price:v,color:r&&r.hit&&!sel?'rgba(174,180,190,.45)':col,lineWidth:sel?2:1,lineStyle:sel||ivb?0:2,axisLabelVisible:true,title:st[0],axisLabelColor:sel?'#FF7A3D':'#2b313c',axisLabelTextColor:sel?'#111':'#E6E6E6'})}}
- if(S.fit){S.fit=false;const o=c.ch.o/1000,ts=chart.timeScale();
-  if(dom()>390){const t=lastBarT()/1000;ts.setVisibleRange({from:t-8*3600,to:t})}
-  else ts.setVisibleRange({from:o-45*60,to:o+390*60})}
- OV.req&&OV.req();ohlc(null)}
+  for(const k of keys){const sel=k===S.sel;PL[k]=ser.createPriceLine({price:lv[k],lineVisible:false,axisLabelVisible:true,title:'',axisLabelColor:sel?'#FF7A3D':'#5a4a10',axisLabelTextColor:sel?'#111':'#F2D36B'})}}
+ if(S.fit){S.fit=false;const o=c.ch.o/1000;
+  const back={1:4,5:10,15:48,60:240}[S.tf]*3600;
+  if(dom()>390){const t=lastBarT()/1000;ts.setVisibleRange({from:t-back,to:t})}
+  else ts.setVisibleRange({from:o-(S.tf>5?back*.7:2*3600),to:o+(S.tf>5?back*.3:390*60)})}
+ OV.req&&OV.req();ohlc(null);kfor()}
 function ohlc(p){const el=$('ohlc');let b=p&&p.seriesData?p.seriesData.get(ser):null;
  if(!b||b.open===undefined){const d=ser.data();for(let i=d.length-1;i>=0;i--)if(d[i].open!==undefined){b=d[i];break}}
  if(!b){el.textContent='';return}const ch=b.close-b.open;
@@ -687,8 +723,8 @@ const setM=v=>{S.M=Math.max(15,Math.min(liveMax(S.day),v));mi.value=S.M;render()
 $('mm').onclick=()=>setM(S.M-5);$('mp').onclick=()=>setM(S.M+5);
 let timer=null;function stop(){clearInterval(timer);timer=null;$('play').textContent='▶'}
 $('play').onclick=()=>{if(timer)return stop();if(S.M>=liveMax(S.day))setM(15);$('play').textContent='❚❚';timer=setInterval(()=>{if(S.M>=liveMax(S.day))return stop();setM(S.M+5)},140)};
-function syncTf(){document.querySelectorAll('#tf button').forEach(b=>{b.classList.toggle('on',+b.dataset.v===S.tf);b.disabled=+b.dataset.v===1&&!(C.ch&&(C.ch.m1||hasLive(C.d)))})}
-document.querySelectorAll('#tf button').forEach(b=>b.onclick=()=>{S.tf=+b.dataset.v;syncTf();draw()});
+function syncTf(){document.querySelectorAll('#tf button').forEach(b=>{b.classList.toggle('on',+b.dataset.v===S.tf);b.disabled=+b.dataset.v===1&&!(C.ch&&(C.ch.m1||hasLive(C.d)||liveSrc))})}
+document.querySelectorAll('#tf button').forEach(b=>b.onclick=()=>{S.tf=+b.dataset.v;S.fit=true;syncTf();draw()});
 function zoom(f){const ts=chart.timeScale(),r=ts.getVisibleLogicalRange();if(!r)return;const w=(r.to-r.from)*f;ts.setVisibleLogicalRange({from:r.to-w,to:r.to})}
 $('zi').onclick=()=>zoom(1/1.5);$('zo').onclick=()=>zoom(1.5);$('zr').onclick=()=>{S.fit=true;draw()};
 function loadM1(d){const ch=D.charts[d];if(!ch||ch.m1||ch.live||!META.lazy1||ch.m1p)return;ch.m1p=fetch('c1/'+d+'.json').then(r=>r.ok?r.json():null).then(a=>{if(a){ch.m1=a;if(S.day===d)render()}}).catch(()=>{})}
