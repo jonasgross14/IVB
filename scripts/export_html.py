@@ -32,6 +32,7 @@ from ivb.scenarios import SCENARIOS, TOUCH_LEVELS, build_matrices, session_event
 from ivb.sessions import build_sessions, session_bounds  # noqa: E402
 from ivb.stats import fade_at_ext, level_reactions, wilson  # noqa: E402
 from ivb.validation import apply_mmt, compare, load_reference  # noqa: E402
+from ivb import selfcheck as SC  # noqa: E402
 
 WT = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 LKEYS = ["std3_up", "std2_up", "std1_up", "ext_avg_up", "prot_up", "ivb_high", "ivb_mid", "ivb_low",
@@ -194,7 +195,7 @@ def main(out: Path, site: bool = False) -> None:
     if not site:
         for k, v in m1.items():
             charts[k]["m1"] = v
-    META = {"charts": charts, "months": sorted(POOL), "live": LIVE, "lazy1": site,
+    META = {"charts": charts, "months": sorted(POOL), "live": LIVE, "lazy1": site, "fan_n": SC.FAN_N,
             "style": {k: [v[0], v[1], v[2]] for k, v in LEVEL_STYLE.items()}, "scenarios": SCENARIOS}
 
     sec = {"chart": CHART_HTML}
@@ -311,7 +312,8 @@ def main(out: Path, site: bool = False) -> None:
     sec["validierung"] = f"""
 <h2>Validierung · eigene Berechnung gegen MMT</h2>
 <div class='card'>{table(agg, {'Werte': '{:.0f}', 'Ø |Diff| $': '{:,.1f}', 'Ø |Diff| %': '{:.2f}', 'exakt (< 0,1 $)': '{:.0f} %'})}
-<p class='note'>IVB und Vortags-IVB stimmen exakt. PROT und EXT/STD kalibriert MMT selbst; deshalb nutzt das Dashboard an diesen Tagen die eingetragenen MMT-Werte. In der Historie (Chart-Basis „ganze Historie“) sind PROT/EXT angenähert.</p></div>"""
+<p class='note'>IVB und Vortags-IVB stimmen exakt. PROT und EXT/STD kalibriert MMT selbst; deshalb nutzt das Dashboard an diesen Tagen die eingetragenen MMT-Werte. In der Historie (Chart-Basis „ganze Historie“) sind PROT/EXT angenähert.</p></div>
+{selfcheck_html(path, T, [int(d in basis) for d in pool])}"""
 
     tabs = [("chart", "Chart"), ("statistik", "Statistik"), ("backtest", "Backtest"), ("sessions", "Sessions"),
             ("validierung", "Validierung")]
@@ -349,6 +351,34 @@ def main(out: Path, site: bool = False) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
     print(f"geschrieben: {out} ({out.stat().st_size / 1e6:.1f} MB) · Pool {len(pool)} Sessions")
+
+
+def selfcheck_html(path, T, ismmt) -> str:
+    """Abschnitt „Selbstkontrolle": wie gut Korridor und Level-Quoten bisher getroffen haben."""
+    n = len(path)
+    mm = [i for i, f in enumerate(ismmt) if f]
+    rows = []
+    for lab, test in ((f"letzte 20 Sessions", list(range(n - 20, n))), ("letzte 60 Sessions", list(range(n - 60, n))),
+                      ("letzte 250 Sessions", list(range(n - 250, n))), (f"MMT-Sessions ({len(mm)})", mm)):
+        r = SC.fan_coverage(path, test)
+        rows.append({"geprüft an": lab, "im dunklen Band (Soll 50 %)": r["dunkel"], "im hellen Band (Soll 80 %)": r["hell"],
+                     "Prüfpunkte": r["n"]})
+    fan = table(pd.DataFrame(rows), {"im dunklen Band (Soll 50 %)": "{:.0f} %", "im hellen Band (Soll 80 %)": "{:.0f} %",
+                                     "Prüfpunkte": "{:,.0f}"})
+    f = SC.level_forecasts(T, path, ismmt)
+    if f.empty:
+        lev = "<p class='note'>Noch zu wenige MMT-Sessions für eine Prüfung.</p>"
+    else:
+        b, b0 = SC.brier(f)
+        lev = (table(SC.level_table(f), {"Quoten": "{:,.0f}", "angezeigt": "{:.0f} %", "eingetreten": "{:.0f} %"})
+               + f"<p class='note'>{len(f):,} Quoten aus {f['tag'].nunique()} MMT-Sessions".replace(",", " ")
+               + f" · Brier-Score {b:.3f} (eine pauschale Quote ohne Level-Wissen hätte {b0:.3f} – kleiner ist besser)".replace(".", ",")
+               + ". Gut ist es, wenn „angezeigt“ und „eingetreten“ in jeder Zeile nah beieinander liegen. Mit jeder "
+               "eingetragenen Session wird die Prüfung aussagekräftiger.</p>")
+    return f"""
+<h2>Selbstkontrolle der Prognosen</h2><p class='lead'>Jede Nacht neu gerechnet, ohne Blick in die Zukunft – genau so, wie die Seite es an jedem Tag gezeigt hätte (Uhrzeiten 16:00, 16:30, 17:30, 18:30, 19:30, 20:30).</p>
+<div class='card'><h3>Grauer Korridor</h3><p class='note'>Aus den letzten {SC.FAN_N} Sessions vor dem jeweiligen Tag (alle Tage – der Korridor braucht keine MMT-Werte). Wie oft lag der tatsächliche Verlauf im Band?</p>{fan}</div>
+<div class='card'><h3>Quoten in „Nächste Levels“</h3><p class='note'>Aus den früheren MMT-Sessions. Zeigt die Seite z. B. 30–50 %, sollte das Level in etwa 40 % dieser Fälle auch erreicht worden sein.</p>{lev}</div>"""
 
 
 CHART_HTML = """
@@ -510,8 +540,10 @@ function compute(){
   an.push(i)}
  const before=an.length;
  if(S.basis==='hist'&&an.length>S.K){an.sort((a,b)=>Math.abs(D.P[a][k0]-mePos)-Math.abs(D.P[b][k0]-mePos));an=an.slice(0,S.K)}
+ // Korridor: die letzten FAN_N Sessions vor diesem Tag (alle Tage) – geprüft in „Validierung"
+ const fs=[];for(let i=di-1;i>=0&&fs.length<META.fan_n;i--)if(D.P[i][k0]!=null)fs.push(i);
  let fan=null;
- if(an.length>=3&&k0<77){fan=[[k0,price,price,price,price,price]];for(let j=k0+1;j<78;j++){const v=[];for(const i of an){const a=D.P[i][j],b=D.P[i][k0];if(a!=null&&b!=null)v.push((a-b)/100*w)}
+ if(fs.length>=3&&k0<77){fan=[[k0,price,price,price,price,price]];for(let j=k0+1;j<78;j++){const v=[];for(const i of fs){const a=D.P[i][j],b=D.P[i][k0];if(a!=null&&b!=null)v.push((a-b)/100*w)}
   fan.push([j,...[.1,.25,.5,.75,.9].map(q=>price+quant(v,q))])}}
  const L={};
  for(const k of LK){const v=lv[k];if(v==null)continue;const r={k,v,dist:(v-price)/price,dw:(v-price)/w};
@@ -524,7 +556,7 @@ function compute(){
    r.beyond=fc.length?fc.filter(x=>above?x[0]>x[1]:x[0]<x[1]).length/fc.length:NaN}
   L[k]=r}
  const sc={};for(const i of an)sc[D.scen[i]]=(sc[D.scen[i]]||0)+1;
- C={d,ch,di,M,k0,lv,w,price,me,an,before,fan,L,sc};
+ C={d,ch,di,M,k0,lv,w,price,me,an,before,fan,fs,L,sc};
  if(!S.sel||!L[S.sel]||(!S.pinned&&(L[S.sel].hit||isNaN(L[S.sel].p)))){
   let best=null;for(const r of Object.values(L)){if(r.hit||isNaN(r.p)||r.k==='ivb_mid')continue;if(!best||Math.abs(r.dist)<Math.abs(best.dist))best=r}
   S.sel=best?best.k:'ivb_mid'}
@@ -546,7 +578,7 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
  const rest=390-M;$('left').textContent=rest<=0?(tl?(Date.now()<nx?`nächste IVB in ${dur((nx-Date.now())/6e4)}`:'nächste IVB läuft'):'Session beendet'):`noch ${dur(rest)}`+(c.ch.live&&!c.ch.complete&&M>=liveMax(c.d)?' · live':'');
  $('progi').style.width=(M/390*100)+'%';
  $('mt').textContent=M>=390?'Session-Ende':clock(o,M)+' Uhr';syncTf();sessUI();
- $('nfan').textContent=`Aus ${n} vergleichbaren ${bn}`;
+ $('nfan').textContent=`Quoten aus ${n} ${bn} · grauer Korridor aus den letzten ${c.fs.length} Sessions`;
  // Liste
  const all=Object.values(c.L);
  const open=all.filter(x=>!x.hit&&!isNaN(x.p)&&x.k!=='ivb_mid');

@@ -1,0 +1,97 @@
+"""Selbstkontrolle der Chart-Prognosen – ohne Blick in die Zukunft, genau wie im Browser gerechnet.
+
+* Korridor: Für jede Session und mehrere Uhrzeiten werden die Quantile 10/25/75/90 % aus den
+  `FAN_N` Sessions davor gebildet (Bewegung ab jetzt in IVB-Breiten). Gemessen wird, wie oft der
+  tatsächliche Verlauf im dunklen (Soll 50 %) bzw. hellen Band (Soll 80 %) lag.
+* Level-Quoten: Für jede MMT-Session, Uhrzeit und noch nicht erreichte Level wird die Quote aus den
+  früheren MMT-Sessions gebildet (wie „Nächste Levels"); verglichen wird mit dem, was danach passierte.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+FAN_N = 100                       # Korridor: so viele Sessions davor (alle Tage)
+SNAP = (30, 60, 120, 180, 240, 300)  # Uhrzeiten = Minuten nach Session-Start
+MIN_N = 5                         # ab so vielen Vergleichsfällen zeigt die Seite eine Quote
+LEVEL_KEYS_SKIP = ("acc_up", "acc_dn")
+
+
+def _arr(path: list[list]) -> np.ndarray:
+    A = np.full((len(path), 78), np.nan)
+    for i, p in enumerate(path):
+        for j, v in enumerate(p[:78]):
+            if v is not None:
+                A[i, j] = v / 100
+    return A
+
+
+def fan_coverage(path: list[list], test: list[int], n_prev: int = FAN_N) -> dict:
+    A = _arr(path)
+    h50 = h80 = tot = 0
+    for i in test:
+        for M in SNAP:
+            k0 = M // 5 - 1
+            if np.isnan(A[i, k0]):
+                continue
+            prev = [x for x in range(i - 1, -1, -1) if not np.isnan(A[x, k0])][:n_prev]
+            if len(prev) < 3:
+                continue
+            for j in range(k0 + 1, 78):
+                if np.isnan(A[i, j]):
+                    continue
+                v = A[prev, j] - A[prev, k0]
+                v = v[~np.isnan(v)]
+                if len(v) < 3:
+                    continue
+                x = A[i, j] - A[i, k0]
+                q10, q25, q75, q90 = np.quantile(v, [.1, .25, .75, .9])
+                h50 += q25 <= x <= q75
+                h80 += q10 <= x <= q90
+                tot += 1
+    return {"dunkel": h50 / tot * 100 if tot else np.nan, "hell": h80 / tot * 100 if tot else np.nan, "n": tot}
+
+
+def level_forecasts(T: dict, path: list[list], ismmt: list[int]) -> pd.DataFrame:
+    """Alle Quoten, die die Seite an den MMT-Tagen zu den Uhrzeiten SNAP gezeigt hätte, mit Ergebnis."""
+    A = _arr(path)
+    keys = [k for k in T if k not in LEVEL_KEYS_SKIP]
+    Tn = {k: np.array(v) for k, v in T.items()}
+    mm = [i for i, f in enumerate(ismmt) if f]
+    rows = []
+    for pos, i in enumerate(mm):
+        for M in SNAP:
+            k0 = M // 5 - 1
+            if np.isnan(A[i, k0]):
+                continue
+            an = [x for x in mm[:pos] if not np.isnan(A[x, k0])]
+            for k in keys:
+                t = Tn[k][i]
+                if 0 <= t < M:          # schon erreicht
+                    continue
+                tt = Tn[k][an]
+                pool = tt[~((tt >= 0) & (tt < M))]
+                if len(pool) < MIN_N:
+                    continue
+                rows.append({"tag": i, "M": M, "level": k, "p": float((pool >= M).mean()), "n": len(pool),
+                             "eingetreten": int(t >= M)})
+    return pd.DataFrame(rows)
+
+
+def level_table(f: pd.DataFrame) -> pd.DataFrame:
+    bins = [0, .1, .3, .5, .7, .9, 1.0001]
+    labs = ["0–10 %", "10–30 %", "30–50 %", "50–70 %", "70–90 %", "90–100 %"]
+    f = f.assign(b=pd.cut(f["p"], bins, right=False, labels=labs))
+    g = f.groupby("b", observed=False).agg(Quoten=("p", "size"), angezeigt=("p", "mean"), eingetreten=("eingetreten", "mean"))
+    g["angezeigt"] *= 100
+    g["eingetreten"] *= 100
+    return g.reset_index().rename(columns={"b": "angezeigte Quote"})
+
+
+def brier(f: pd.DataFrame) -> tuple[float, float]:
+    """Brier-Score der Quoten und einer einfachen Vergleichsquote (Gesamt-Trefferrate aller früheren Fälle)."""
+    if f.empty:
+        return np.nan, np.nan
+    b = float(((f["p"] - f["eingetreten"]) ** 2).mean())
+    base = f["eingetreten"].expanding().mean().shift().fillna(.5)
+    return b, float(((base - f["eingetreten"]) ** 2).mean())
