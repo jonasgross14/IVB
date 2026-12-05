@@ -469,7 +469,7 @@ function sessionFrom(d,prev,extHist){ // eine Live-Session wie ivb.sessions/leve
  const lv={ivb_high:hi,ivb_mid:mid,ivb_low:lo,prot_up:hi+LV.prot*w,prot_dn:lo-LV.prot*w,ext_avg_up:hi+avg*w,ext_avg_dn:lo-avg*w,
   pd_ivb_high:prev?prev[0]:null,pd_ivb_mid:prev?(prev[0]+prev[1])/2:null,pd_ivb_low:prev?prev[1]:null};
  for(const k of [1,2,3]){lv['std'+k+'_up']=lv.ext_avg_up+k*sd*w;lv['std'+k+'_dn']=lv.ext_avg_dn-k*sd*w}
- const day=ymd(d),man=store('mmt:'+day)||LV.ref[day]||null;let src='berechnet';
+ const day=ymd(d),man=REM[day]||store('mmt:'+day)||LV.ref[day]||null;let src='berechnet';
  if(man){const f=mmtFactors(man,hi,lo);
   if(f.prot!=null){lv.prot_up=hi+f.prot*w;lv.prot_dn=lo-f.prot*w}
   if(f.avg!=null){lv.ext_avg_up=hi+f.avg*w;lv.ext_avg_dn=lo-f.avg*w;if(f.std!=null)for(const k of [1,2,3]){lv['std'+k+'_up']=lv.ext_avg_up+k*f.std*w;lv['std'+k+'_dn']=lv.ext_avg_dn-k*f.std*w}}
@@ -525,17 +525,33 @@ async function refresh(doPull){const wasMax=S.M>=liveMax(S.day),last0=CH[CH.leng
  const d1=dom();if(d0<=390&&d1>390&&S.day===CH[CH.length-1]){S.M=390;S.fit=true}
  const lm=liveMax(S.day);if(wasMax||S.M>lm)S.M=lm;mi.max=lm;mi.value=S.M;
  header();render();connectWS()}
+let REM={};
+async function loadRem(){if(INLINE)return;try{const r=await fetch('api/mmt',{cache:'no-store'});if(r.ok)REM=await r.json()}catch(e){}}
+// Zahl aus der Eingabe: 52.170,5 · 52170,5 · 52170.5 · 52 170
+function num(t){t=String(t).trim().replace(/\s/g,'');if(!t)return NaN;if(t.includes(','))t=t.replace(/\./g,'').replace(',','.');else if(/\.\d{3}$/.test(t)&&!/\.\d{1,2}$/.test(t))t=t.replace(/\./g,'');return +t}
 function mmtForm(){const ch=D.charts[S.day],box=$('mmtbox');if(!ch){box.innerHTML='';return}
- const day=S.day,cur=ch.live?(store('mmt:'+day)||LV.ref[day]||{}):{};
- if(!ch.live){box.innerHTML=`<summary>MMT-Werte</summary><p class='note'>Für vergangene Tage stehen die Werte in <code>reference/mmt_reference.yaml</code> im Repo. Dort auf GitHub eintragen oder mir schicken – die nächtliche Aktualisierung übernimmt sie.</p>`;return}
- box.innerHTML=`<summary>MMT-Werte für ${dayLabel(day)} eintragen</summary><p class='note'>Eine Seite genügt (MMT zeichnet symmetrisch). Gespeichert in diesem Browser.</p><div class='mf'>`+
-  MK.map(k=>`<label>${D.style[k][0]}<input inputmode='decimal' data-k='${k}' value='${cur[k]??''}'></label>`).join('')+
-  `</div><div class='grp'><button id='mmtsave'>Übernehmen</button><button id='mmtcopy'>Als YAML kopieren</button><button id='mmtdel'>Löschen</button></div><p id='mmtmsg' class='note'></p>`;
- const vals=()=>{const v={};box.querySelectorAll('input').forEach(i=>{const x=parseFloat(i.value.replace(/\./g,'').replace(',','.'));if(isFinite(x))v[i.dataset.k]=x});return v};
- $('mmtsave').onclick=()=>{store('mmt:'+day,vals());applyLive();render();$('mmtmsg').textContent='Übernommen.'};
- $('mmtdel').onclick=()=>{try{localStorage.removeItem('mmt:'+day)}catch(e){}applyLive();render()};
- $('mmtcopy').onclick=async()=>{const v=vals(),lv=ch.lv,t=`'${day}':\n`+['ivb_high','ivb_mid','ivb_low'].map(k=>`  ${k}: ${Math.round(lv[k]*10)/10}`).join('\n')+'\n'+Object.entries(v).map(([k,x])=>`  ${k}: ${x}`).join('\n');
-  try{await navigator.clipboard.writeText(t);$('mmtmsg').textContent='Kopiert – in reference/mmt_reference.yaml einfügen.'}catch(e){$('mmtmsg').textContent=t}}}
+ const day=S.day,open=box.open,cur=REM[day]||store('mmt:'+day)||LV.ref[day]||(ch.src&&ch.src.startsWith('MMT')?ch.lv:{});
+ box.innerHTML=`<summary>MMT-Werte für ${dayLabel(day)} ${REM[day]?'· gespeichert ✓':'eintragen'}</summary><p class='note'>Werte aus dem MMT-Indikator eintragen. Sie werden dauerhaft gespeichert, sind auf jedem Gerät sichtbar und fließen nachts in Statistik und Backtest ein.</p><div class='mf'>`+
+  MK.map(k=>`<label>${D.style[k][0]}<input inputmode='decimal' autocomplete='off' data-k='${k}' value='${cur[k]!=null?String(cur[k]).replace('.',','):''}'></label>`).join('')+
+  `</div><div class='grp'><button id='mmtsave'>Speichern</button><button id='mmtdel'>Löschen</button></div><p id='mmtmsg' class='note'></p>`;
+ box.open=open;
+ const msg=t=>$('mmtmsg').textContent=t;
+ const vals=()=>{const v={};box.querySelectorAll('input').forEach(i=>{const x=num(i.value);if(isFinite(x)&&x>0)v[i.dataset.k]=x});return v};
+ const call=async(method,body,q='')=>{for(let a=0;a<2;a++){let pin=store('pin');if(!pin){pin=prompt('PIN zum Speichern (in Cloudflare als Secret „PIN" hinterlegt):');if(!pin)return{status:0};store('pin',pin)}
+   const r=await fetch('api/mmt'+q,{method,headers:{'content-type':'application/json','x-pin':pin},body:body?JSON.stringify(body):undefined});
+   if(r.status===401){store('pin','');try{localStorage.removeItem('pin')}catch(e){}continue}
+   let j={};try{j=await r.json()}catch(e){}return{status:r.status,j}}return{status:401,j:{error:'PIN falsch'}}};
+ const after=()=>{applyLive();fillDays();render()};
+ $('mmtsave').onclick=async()=>{const v=vals();if(!Object.keys(v).length)return msg('Keine Werte eingetragen.');
+  const lv=ch.lv,full=Object.assign({},v);for(const k of ['ivb_high','ivb_mid','ivb_low','pd_ivb_high','pd_ivb_mid','pd_ivb_low'])if(lv[k]!=null&&full[k]==null)full[k]=Math.round(lv[k]*10)/10;
+  store('mmt:'+day,v);msg('Speichere …');
+  try{const r=await call('PUT',{day,values:full});
+   if(r.status===200){REM[day]=r.j.values;box.querySelector('summary').textContent=`MMT-Werte für ${dayLabel(day)} · gespeichert ✓`;try{localStorage.removeItem('mmt:'+day)}catch(e){}after();
+    $('mmtmsg').textContent=ch.live?'Gespeichert ✓ – gilt sofort, auf allen Geräten.':'Gespeichert ✓ – erscheint nach der nächsten Aktualisierung (spätestens heute Nacht).'}
+   else{after();msg('Nur in diesem Browser gespeichert – '+((r.j&&r.j.error)||'Speichern abgebrochen')+'.')}}
+  catch(e){after();msg('Nur in diesem Browser gespeichert – Speicher nicht erreichbar.')}};
+ $('mmtdel').onclick=async()=>{if(!confirm('MMT-Werte für '+dayLabel(day)+' löschen?'))return;try{localStorage.removeItem('mmt:'+day)}catch(e){}
+  try{const r=await call('DELETE',null,'?day='+day);if(r.status===200)delete REM[day]}catch(e){}after()}}
 
 function merge(p){const n0=D.days.length;D.days.push(...p.days);D.mmt.push(...p.mmt);D.scen.push(...p.scen);D.P.push(...p.P);
  for(const k in p.T){(D.T[k]=D.T[k]||[]).push(...p.T[k])}for(const k in p.R){(D.R[k]=D.R[k]||[]).push(...p.R[k])}}
@@ -543,7 +559,7 @@ async function init(){
  try{const parts=INLINE?META.months.map(m=>INLINE[m]):await Promise.all(META.months.map(m=>fetch('data/'+m+'.json').then(r=>{if(!r.ok)throw Error(m+': HTTP '+r.status);return r.json()})));parts.forEach(merge)}
  catch(e){$('h1').textContent='Daten konnten nicht geladen werden ('+e.message+').';return}
  histN=D.days.length;reindex();fillDays();S.day=CH[CH.length-1];S.M=390;syncCtl();setDay(S.day);show(location.hash.slice(1));
- if(!INLINE){await refresh(true);const ld=CH.filter(d=>D.charts[d].live);if(ld.length&&S.day!==ld[ld.length-1]){S.M=390;setDay(ld[ld.length-1]);S.M=liveMax(S.day);mi.value=S.M;render()}
+ if(!INLINE){await loadRem();await refresh(true);mmtForm();const ld=CH.filter(d=>D.charts[d].live);if(ld.length&&S.day!==ld[ld.length-1]){S.M=390;setDay(ld[ld.length-1]);S.M=liveMax(S.day);mi.value=S.M;render()}
   connectWS();liveTimer=setInterval(()=>{if(!document.hidden)refresh(true)},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true)})}}
 init();
 </script></body></html>
