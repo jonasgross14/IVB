@@ -61,3 +61,21 @@ def test_after_depth_counts_only_sessions_that_got_that_far():
     t = PB.after_depth(p).set_index("x")
     assert t.loc[0.0, "n"] == 3 and t.loc[1.0, "n"] == 2 and t.loc[2.0, "n"] == 1
     assert t.loc[1.0, "Rückkehr in die IVB"] == 0 and t.loc[2.0, "1 Breite weiter"] == 1
+
+
+def test_live_states_follow_the_session():
+    # raus nach oben ab Minute 20, zurück in der IVB ab ~Minute 60, danach unten durch, Close unter der IVB
+    m = mx([(0, 105), (14, 105), (40, 125), (80, 105), (150, 95), (389, 96)], spread=0)
+    R = PB.live_states(m, HI, LO)
+    at = lambda k: R.iloc[(k - 15) // PB.LIVE_STEP]  # noqa: E731
+    assert at(15)["st"] == "vor" and at(15)["out"] == 1
+    r = at(30)
+    assert r["st"] == "raus" and r["ret"] == 1 and r["opp"] == 1 and r["c"] == 2   # Close jenseits der Gegenseite
+    assert at(100)["st"] == "zurück" and at(100)["opp"] == 1
+    assert at(200)["st"] == "beide"
+
+
+def test_live_table_counts_sessions_not_stands():
+    m = mx([(0, 105), (14, 105), (40, 125), (389, 130)], spread=0)
+    T = PB.live_table(PB.live_states(m, HI, LO))
+    assert all(v[0] == 1 for v in T.values())

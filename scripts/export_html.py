@@ -33,6 +33,7 @@ from ivb.stats import level_reactions, wilson  # noqa: E402
 from ivb.validation import CARRY_DAYS, apply_mmt, compare, load_reference, mmt_factors  # noqa: E402
 from ivb import selfcheck as SC  # noqa: E402
 from ivb import probability as PB  # noqa: E402
+from ivb import overnight as ON  # noqa: E402
 
 WT = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 LKEYS = ["std3_up", "std2_up", "std1_up", "ext_avg_up", "prot_up", "ivb_high", "ivb_mid", "ivb_low",
@@ -172,8 +173,16 @@ def main(out: Path, site: bool = False) -> None:
     ismmt = [int(d in basis) for d in pool]
     f_last, f_mmt = SC.level_forecasts(T, path, ismmt, "last"), SC.level_forecasts(T, path, ismmt, "mmt")
     qcmp = SC.compare_bases(f_last, f_mmt, sum(ismmt))
+    # Nacht bis zur nächsten Session (Korridor, Vorschau) – mit oder ohne Normierung, je nachdem was besser traf
+    NI = ON.nights(df, cs, open_min, length, sp.ivb_minutes)
+    n_scaled, n_fa, n_fb = ON.best_scaling(NI)
+    night = {**ON.export(NI), "scaled": bool(n_scaled)}
+    # Quoten zur aktuellen Lage (ganze Historie, IVB exakt wie MMT)
+    LS = PB.live_states(mx.rows(pool), lv0.loc[pool, "ivb_high"].to_numpy(float), lv0.loc[pool, "ivb_low"].to_numpy(float),
+                        sp.ivb_minutes)
+    lt = PB.live_table(LS)
     META = {"charts": charts, "months": sorted(POOL), "live": LIVE, "lazy1": site, "fan_n": SC.FAN_N,
-            "q_n": SC.QUOTE_N, "qbasis": qcmp["best"],
+            "q_n": SC.QUOTE_N, "qbasis": qcmp["best"], "night": night, "lt": lt, "lt_from": f"{pool[0]:%m/%Y}",
             "style": {k: [v[0], v[1], v[2]] for k, v in LEVEL_STYLE.items()}, "scenarios": SCENARIOS}
 
     sec = {"chart": CHART_HTML}
@@ -248,7 +257,9 @@ def main(out: Path, site: bool = False) -> None:
 <div class='card'><h3>Levels: eigene Rechnung gegen MMT</h3>
 <p class='note'>{ivb_txt}PROT und EXT/STD kalibriert MMT selbst – exakt nachbauen ließ sich das bisher nicht. Deshalb gilt: an Tagen mit MMT-Eintrag die MMT-Werte, in den {CARRY_DAYS} Tagen danach die fortgeschriebenen MMT-Faktoren × eigene IVB-Breite, sonst die eigene Formel. Mittlere Abweichung zu MMT in IVB-Breiten (kleiner ist besser):</p>
 {carry_html(SC.carry_vs_formula(lv0, ref))}</div>
-{selfcheck_html(path, ismmt, f_last, f_mmt, qcmp)}"""
+{selfcheck_html(path, ismmt, f_last, f_mmt, qcmp)}
+{live_check_html(PB.live_check(LS, len(pool) - 365))}
+{night_html(NI, n_scaled, n_fa, n_fb)}"""
 
     tabs = [("chart", "Chart"), ("wahrscheinlichkeiten", "Wahrscheinlichkeiten"), ("statistik", "Statistik"), ("sessions", "Sessions"),
             ("validierung", "Validierung")]
@@ -504,6 +515,37 @@ def selfcheck_html(path, ismmt, f_last, f_mmt, qcmp) -> str:
 <div class='card'><h3>Quoten in „Nächste Levels“</h3><p class='note'>Geprüft an den MMT-Sessions. Zeigt die Seite z. B. 30–50 %, sollte das Level in etwa 40 % dieser Fälle auch erreicht worden sein.</p>{lev}</div>"""
 
 
+def verdict(a, b):
+    """Brier-Vergleich in Worten; Unterschiede unter 0,001 gelten als gleich."""
+    return np.where((a - b).abs() < 0.001, "gleich", np.where(a < b, "ja", "nein"))
+
+
+def live_check_html(lc: pd.DataFrame) -> str:
+    lc = lc.assign(**{"eingetreten": lc["eingetreten"] * 100,
+                      "besser als pauschal": verdict(lc["Brier live"], lc["Brier pauschal"])})
+    return f"""<div class='card'><h3>Quoten zur aktuellen Lage (Chart, „Was passiert jetzt?“)</h3>
+<p class='note'>Gelernt auf allen Sessions bis vor einem Jahr, geprüft auf den letzten 365 Sessions (jeder 30-min-Stand). „Pauschal“ = dieselbe Quote nur nach Tageszeit, ohne die aktuelle Lage. Kleiner Brier-Score ist besser.</p>
+{table(lc, {"Stände": "{:,.0f}", "eingetreten": "{:.0f} %", "Brier live": "{:.3f}", "Brier pauschal": "{:.3f}"})}</div>"""
+
+
+def night_html(NI: pd.DataFrame, scaled: bool, fa: dict, fb: dict) -> str:
+    cols = ("dunkles Band (Soll 50 %)", "helles Band (Soll 80 %)", "Ø Breite bei Eröffnung", "Pinball")
+    rows = [{"Rechnung": lab + (" · verwendet" if use else ""), cols[0]: f["dunkel"], cols[1]: f["hell"],
+             cols[2]: f["breite"], cols[3]: f["pinball"]}
+            for lab, f, use in (("angepasst an die letzten Nächte", fa, scaled), ("ohne Anpassung", fb, not scaled))]
+    fan = table(pd.DataFrame(rows), {cols[0]: "{:.0f} %", cols[1]: "{:.0f} %", cols[2]: "{:.2f} %", cols[3]: "{:.1f}"})
+    tc = ON.touch_check(NI, scaled)
+    tc["besser als pauschal"] = verdict(tc["Brier Quote"], tc["Brier pauschal"])
+    wc = ON.width_check(NI, scaled)
+    return f"""<div class='card'><h3>Nacht bis zur nächsten Session</h3>
+<p class='note'>Geprüft auf den letzten {ON.TEST_N} Nächten, jeweils nur mit den {ON.NIGHT_N} Nächten davor. Nachts wird in Prozent vom Preis gerechnet, nicht in IVB-Breiten (die Nachtspanne streut in IVB-Breiten deutlich stärker). Verwendet wird automatisch die Rechnung mit dem kleineren Pinball-Verlust.</p>
+{fan}
+<h3>Vortags-IVB in der nächsten Session berührt?</h3>
+{table(tc, {"Quoten": "{:,.0f}", "Brier Quote": "{:.3f}", "Brier pauschal": "{:.3f}"})}
+<p class='note'>„Pauschal“ = wie oft die Vortags-IVB in den {ON.NIGHT_N} Nächten davor berührt wurde, ohne den aktuellen Preis. Je näher die Eröffnung, desto mehr sagt der aktuelle Preis.</p>
+<p class='note'>Breite der nächsten IVB: in {wc["Treffer"]:.0f} % der Nächte lag sie in der angezeigten 50-%-Spanne (Soll 50 %, {wc["n"]} Nächte).</p></div>"""
+
+
 CHART_HTML = """
 <div class='hl'><h2 id='h1'></h2><h2 id='h2' class='h2'></h2><p id='h3' class='h3'></p></div>
 <div class='main'>
@@ -511,6 +553,7 @@ CHART_HTML = """
   <div class='sideh'><b id='sidet'>Nächste Levels</b><button id='allbtn' class='lnk'>alle Levels</button></div>
   <div id='list'></div>
   <div id='detail' class='detail'></div>
+  <div id='lage' class='lage'></div>
   <div class='sidef'><span id='nfan'></span><button id='setbtn' class='lnk'>Einstellungen</button></div>
   <div id='settings' class='settings' hidden>
    <div class='lab'>Vergleichen mit</div>
@@ -590,6 +633,7 @@ select{max-width:min(380px,62vw)}
 .rowl{display:grid;grid-template-columns:10px minmax(0,1fr) auto auto;gap:8px;align-items:center;width:100%;background:none;border:0;border-radius:6px;padding:4px 6px;min-height:30px;font-size:13px;text-align:left}
 .rowl.sel{background:#1E232C}.rowl em{font-style:normal;color:var(--mut)}.rowl b{min-width:44px;text-align:right}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.lage{border-top:1px solid var(--line);margin-top:10px;padding-top:4px}.lage:empty,.detail:empty{display:none}.lage .lab{color:var(--mut);font-size:13px;margin:10px 0 2px}.lage p.mut{font-size:13px;margin:4px 0}#list .kv{margin:3px 0}#list .kv b{font-size:14px}.lage .mini div,.bil~.mini div{grid-template-columns:minmax(0,1fr) 70px 42px}
 .detail{border-top:1px solid var(--line);padding-top:12px;font-size:15px;color:#D5D9DF}.detail p{margin:8px 0}
 .kv{display:flex;justify-content:space-between;align-items:baseline;margin:4px 0 10px}.kv b{font-size:17px}
 .sidef{margin-top:auto;border-top:1px solid var(--line);padding-top:10px;display:flex;justify-content:space-between;align-items:center;color:var(--mut);font-size:13.5px}
@@ -685,12 +729,58 @@ function compute(){
   S.sel=best?best.k:'ivb_mid'}
 }
 
+// Was passiert jetzt? – Quote zur aktuellen Lage (wie ivb.probability.live_states, ganze Historie)
+const TE=[15,60,150,270,390],BK=[.25,.5,1,2];
+const bucket=x=>{let j=0;while(j<BK.length&&x>=BK[j])j++;return j};
+function lage(ch,M,d){const m1=ch.m1,I=LV.ivb,hi=ch.lv.ivb_high,lo=ch.lv.ivb_low,w=hi-lo;if(!m1){loadM1(d);return null}if(!(w>0)||M<=I||M>=390)return null;
+ let t=0;while(t<TE.length-2&&M>=TE[t+1])t++;
+ let b=-1,up=true;for(let m=I;m<M;m++){const x=m1[m];if(!x)continue;const u=x[1]>hi,d=x[2]<lo;if(u||d){b=m;up=u&&d?(x[1]-hi)>=(lo-x[2]):u;break}}
+ let st='vor',dep=0,r=-1,om=-1;
+ if(b>=0){for(let m=b;m<M;m++){const x=m1[m];if(!x)continue;const be=(up?x[1]-hi:lo-x[2])/w,op=(up?lo-x[2]:x[1]-hi)/w;
+   if(r<0){dep=Math.max(dep,be);if(x[3]<=hi&&x[3]>=lo)r=m}if(om<0&&op>0)om=m}
+  st=om>=0?'beide':r>=0?'zurück':'raus'}
+ const db=st==='raus'||st==='zurück'?bucket(dep):-1;
+ let v=META.lt[`${st}|${db}|${t}`],all=false;if(!v||v[0]<30){v=META.lt[`${st}|${db}|*`];all=true}
+ return{st,d:db,t,up,dep,b,r,v:v&&v[0]>=30?v:null,all,hi,lo,w}}
+function lageHTML(L,o){if(!L)return'';const v=L.v,up=L.up,e=up?'IVB-High':'IVB-Low',g=up?'IVB-Low':'IVB-High';
+ const row=(lab,p)=>p==null?'':`<div><span>${lab}</span><i style='width:${Math.round(p*100)}%'></i><em>${pct(p)}</em></div>`;
+ let h=`<div class='lab'>Was passiert jetzt? (bis Session-Ende)</div>`;
+ const head=L.st==='vor'?'Noch kein Ausbruch aus der IVB.':L.st==='raus'?`Ausgebrochen ${up?'nach oben':'nach unten'} (${clock(o,L.b)}), bisher ${fmt(L.dep,2)} Breiten jenseits ${e}, noch nicht zurück.`:
+  L.st==='zurück'?`Nach dem Ausbruch ${up?'nach oben':'nach unten'} (${L.dep<.05?'nur knapp':'bis '+fmt(L.dep,2)+' Breiten'}) zurück in der IVB (${clock(o,L.r)}), ${g} noch nicht berührt.`:'Beide Seiten der IVB wurden schon berührt.';
+ h+=`<p class='mut'>${head}</p>`;
+ if(!v)return h+`<p class='mut'>Zu wenige Vergleichsfälle.</p>`;
+ const [n,out,ret,opp,more,A,I,G]=v;
+ const cl=L.st==='vor'?[A,I,G]:up?[A,I,G]:[G,I,A];
+ h+=`<div class='mini'>`+(L.st==='vor'?row('Ausbruch noch heute',out):'')+row('zurück in die IVB',ret)+row(`${g} noch erreicht`,opp)+
+  (more==null?'':row(`noch 1 Breite weiter (${fmt(up?L.hi+(L.dep+1)*L.w:L.lo-(L.dep+1)*L.w)})`,more))+
+  row('Close über der IVB',cl[0])+row('Close in der IVB',cl[1])+row('Close unter der IVB',cl[2])+`</div>`;
+ const tz=['bis 1 h nach Start','1–2,5 h','2,5–4,5 h','ab 4,5 h'][L.t];
+ return h+`<p class='mut'>Aus ${fmt(n)} Sessions seit ${META.lt_from} in gleicher Lage${L.all?' (alle Tageszeiten – zu dieser Uhrzeit zu wenige)':' und ähnlicher Uhrzeit ('+tz+')'}. Geprüft unter „Validierung“.</p>`}
+// Nacht bis zur nächsten Session (wie ivb.overnight): Korridor, Eröffnung, nächste IVB, Vortags-IVB
+function night(c){const NT=META.night;if(!NT)return null;const t=lastBarT(),p=tailPrice();if(!t||p==null)return null;
+ const mNow=(t-c.ch.o)/6e4+1,end=390+NT.steps*NT.step;if(mNow>=end)return null;
+ const k=Math.max(0,Math.min(NT.steps-1,Math.floor((mNow-390)/NT.step)));
+ const idx=[],rs=[];for(let i=NT.d.length-1;i>=0;i--)if(NT.d[i]<c.d){if(idx.length<NT.n)idx.push(i);if(rs.length<NT.sn)rs.push(NT.r[i])}
+ if(idx.length<20)return null;const sNow=quant(rs,.5),f=i=>NT.scaled?sNow/NT.s[i]:1,P=(i,j)=>NT.p[i][j]/1e5;
+ const Q=[.1,.25,.5,.75,.9],fan=[[mNow,p,p,p,p,p]];
+ for(let j=k+1;j<=NT.steps;j++){const v=idx.map(i=>(P(i,j)-P(i,k))*f(i));fan.push([390+j*NT.step,...Q.map(q=>p*(1+quant(v,q)))])}
+ for(let j=1;j<fan.length-1;j++)for(let q=1;q<=5;q++)fan[j][q]=(fan[j-1][q]+fan[j][q]*2+fan[j+1][q])/4; // Quantil-Rauschen glätten
+ const wv=idx.map(i=>NT.w[i]/1e5*f(i)*p),lv=c.lv,tch={};
+ for(const key of ['ivb_high','ivb_mid','ivb_low']){const L=lv[key]/p-1;tch[key]=idx.filter(i=>(NT.l[i]/1e5-P(i,k))*f(i)<=L&&L<=(NT.h[i]/1e5-P(i,k))*f(i)).length/idx.length}
+ return{fan,open:fan[fan.length-1],w:[.25,.5,.75].map(q=>quant(wv,q)),tch,n:idx.length}}
+function nightHTML(N,c){if(!N)return'';const o=N.open,row=(lab,p)=>`<div><span>${lab}</span><i style='width:${Math.round(p*100)}%'></i><em>${pct(p)}</em></div>`;
+ let h=`<div class='lab'>Bis zur nächsten Session</div><div class='kv'><span>Preis bei Eröffnung, Hälfte der Fälle</span><b>${fmt(o[2])} – ${fmt(o[4])}</b></div>`;
+ h+=`<div class='kv'><span>die meisten (80 %)</span><b>${fmt(o[1])} – ${fmt(o[5])}</b></div>`;
+ h+=`<div class='kv'><span>Breite der nächsten IVB</span><b>≈ ${fmt(N.w[1])} $ (Hälfte: ${fmt(N.w[0])}–${fmt(N.w[2])})</b></div><p class='mut'>Heute: ${fmt(c.w)} $.</p>`;
+ h+=`<div class='lab'>Morgen Vortags-IVB – in der Session berührt?</div><div class='mini'>`+row(`High ${fmt(c.lv.ivb_high)}`,N.tch.ivb_high)+row(`Mid ${fmt(c.lv.ivb_mid)}`,N.tch.ivb_mid)+row(`Low ${fmt(c.lv.ivb_low)}`,N.tch.ivb_low)+`</div>`;
+ return h+`<p class='mut'>Aus den letzten ${N.n} Nächten${META.night.scaled?', an die Schwankung der letzten '+META.night.sn+' Nächte angepasst':''}; je näher die Eröffnung, desto genauer. Geprüft unter „Validierung“.</p>`}
+
 function dur(m){m=Math.round(m);return m<60?m+' min':Math.floor(m/60)+' h '+(m%60?m%60+' min':'')}
 function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb_high,lo=lv.ivb_low,n=c.an.length;
  const where=p>hi?`${fmt((p-hi)/c.w,2)} IVB-Breiten über dem IVB-High`:p<lo?`${fmt((lo-p)/c.w,2)} IVB-Breiten unter dem IVB-Low`:`in der IVB, ${fmt((p-lo)/c.w*100)} % über dem Low`;
  $('h1').textContent=`Preis ${fmt(p)} liegt ${where}.`;
  const r=c.L[S.sel],nm=D.style[S.sel][0];
- const tl=M>=390&&dom(c.d)>390,tpx=tl?tailPrice():null,nx=o+864e5,nxt=Date.now()<nx?`Nächste IVB ${clock(nx,0)}–${clock(nx,LV.ivb)} Uhr (in ${dur((nx-Date.now())/6e4)})`:`Nächste IVB läuft, fertig um ${clock(nx,LV.ivb)} Uhr`;
+ const tl=M>=390&&dom(c.d)>390;C.night=tl?night(c):null;if(C.night&&!S.nightFit){S.nightFit=true;S.fit=true}/* Nacht erstmals da: Ansicht bis zur nächsten Eröffnung */const tpx=tl?tailPrice():null,nx=o+864e5,nxt=Date.now()<nx?`Nächste IVB ${clock(nx,0)}–${clock(nx,LV.ivb)} Uhr (in ${dur((nx-Date.now())/6e4)})`:`Nächste IVB läuft, fertig um ${clock(nx,LV.ivb)} Uhr`;
  if(tpx!=null)$('h1').textContent=`Jetzt ${fmt(tpx)} – ${tpx>hi?`${fmt((tpx-hi)/c.w,2)} IVB-Breiten über dem IVB-High`:tpx<lo?`${fmt((lo-tpx)/c.w,2)} IVB-Breiten unter dem IVB-Low`:`in der IVB, ${fmt((tpx-lo)/c.w*100)} % über dem Low`} der letzten Session.`;
  $('h2').textContent=tl?nxt+'.':M>=390?(isLive()?'Session beendet.':'Session beendet – Regler zurückziehen, um zu sehen, was vorher absehbar war.'):
   r.hit?`${nm} ist schon erreicht (${clock(o,r.t)}).`:isNaN(r.p)||r.n<5?`${nm}: zu wenige Vergleichsfälle für eine Quote.`:
@@ -703,7 +793,7 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
  const rest=390-M;$('left').textContent=rest<=0?(tl?(Date.now()<nx?`nächste IVB in ${dur((nx-Date.now())/6e4)}`:'nächste IVB läuft'):'Session beendet'):`noch ${dur(rest)}`+(c.ch.live&&!c.ch.complete&&M>=liveMax(c.d)?' · live':'');
  $('progi').style.width=(M/390*100)+'%';
  $('mt').textContent=M>=390?'Session-Ende':clock(o,M)+' Uhr';syncTf();sessUI();
- $('nfan').textContent=`Quoten ${qsrc} · grauer Korridor aus den letzten ${c.fs.length} Sessions`;
+ $('nfan').textContent=C.night?`grauer Korridor aus den letzten ${C.night.n} Nächten`:`Quoten ${qsrc} · grauer Korridor aus den letzten ${c.fs.length} Sessions`;
  // Liste
  const all=Object.values(c.L);
  const open=all.filter(x=>!x.hit&&!isNaN(x.p)&&x.k!=='ivb_mid');
@@ -717,7 +807,7 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
   h+=`<div class='kv'><span>Spanne</span><b>${fmt(Math.min(...c.ch.c.filter(Boolean).map(b=>b[2])))} – ${fmt(Math.max(...c.ch.c.filter(Boolean).map(b=>b[1])))}</b></div></div>`;
   h+=`<div class='lab'>Erreicht (${hits.length})</div>`+(hits.length?hits.map(x=>`<button class='rowl${x.k===S.sel?' sel':''}' data-k='${x.k}'><span class='dot' style='background:${D.style[x.k][1]}'></span><span>${D.style[x.k][0]} <em>${fmt(x.v)}</em></span><em></em><b>${clock(o,x.t)}</b></button>`).join(''):`<p class='mut'>kein Level außerhalb der IVB</p>`);
   h+=`<div class='lab'>Nicht erreicht</div><p class='mut'>${miss.map(x=>D.style[x.k][0]).join(' · ')||'–'}</p>`;
-  if(tl)h+=`<p class='mut'>${nxt}. Danach stehen hier wieder die Quoten der neuen Session.</p>`;
+  if(tl)h+=nightHTML(C.night,c)+`<p class='mut'>${nxt}. Danach stehen hier wieder die Quoten der neuen Session.</p>`;
   $('list').innerHTML=h}
  else if(!S.all){$('list').innerHTML=C.cards.map(k=>c.L[k]).sort((a,b)=>b.v-a.v).map(x=>{const st=D.style[x.k],ci=x.ci||[NaN,NaN];
    return `<button class='cd${x.k===S.sel?' sel':''}' data-k='${x.k}'><div class='r1'><span class='nm'>${st[0]}</span><span class='px'>${fmt(x.v)}</span><span class='big'>${x.hit?'✓':isNaN(x.p)?'–':pct(x.p)}</span></div>`+
@@ -737,6 +827,7 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
   const t=truth(r);if(t)dt+=`<p class='mut'>An diesem Tag tatsächlich: ${t}.</p>`}
  else dt=`<p class='mut'>Keine passenden Vergleichsfälle.</p>`;
  $('detail').innerHTML=done?'':dt;
+ $('lage').innerHTML=done?'':lageHTML(lage(c.ch,M,c.d),o);
  draw()}
 
 // ---------------------------------------------------------------- Chart: TradingView Lightweight Charts
@@ -777,6 +868,9 @@ function overlay(cx,sz,bg){const c=C;if(!c.ch||TIMES.length<2)return;const o=c.c
    if(x0==null||x1==null)continue;cx.fillStyle=s.sel?'rgba(255,255,255,.03)':'rgba(255,255,255,.015)';cx.fillRect(x0,0,x1-x0,sz.height);
    if(yh!=null&&yl!=null){cx.fillStyle='rgba(242,183,5,.07)';cx.fillRect(x0,yh,x1-x0,yl-yh)}}
   if(c.fan&&M<390){const f=c.fan,xs=f.map((r,i)=>i?X(r[0]*5+5):X(M));if(xs.every(v=>v!=null)){
+   const band=(a,b,col)=>{cx.beginPath();f.forEach((r,i)=>i?cx.lineTo(xs[i],Y(r[a])):cx.moveTo(xs[i],Y(r[a])));for(let i=f.length-1;i>=0;i--)cx.lineTo(xs[i],Y(f[i][b]));cx.closePath();cx.fillStyle=col;cx.fill()};
+   band(1,5,'rgba(255,255,255,.07)');band(2,4,'rgba(255,255,255,.13)')}}
+  if(c.night&&M>=390){const f=c.night.fan,xs=f.map(r=>X(r[0]));if(xs.every(v=>v!=null)){
    const band=(a,b,col)=>{cx.beginPath();f.forEach((r,i)=>i?cx.lineTo(xs[i],Y(r[a])):cx.moveTo(xs[i],Y(r[a])));for(let i=f.length-1;i>=0;i--)cx.lineTo(xs[i],Y(f[i][b]));cx.closePath();cx.fillStyle=col;cx.fill()};
    band(1,5,'rgba(255,255,255,.07)');band(2,4,'rgba(255,255,255,.13)')}}
   return}
@@ -832,12 +926,13 @@ function series(){const c=C,ch=c.ch,d=c.d,o=ch.o,M=c.M,tf=S.tf,step=tf*6e4;
  for(const [s,m] of mb){m.l.sort((x,y)=>x[0]-y[0]);for(const [t,b] of m.l)(t<cut?m.p:m.g).push(b);delete m.l;bk.set(s,m)}
  for(const [s,e] of bk)if(e.k&&!e.p.length&&!e.g.length)e.p.push(e.k);
  if(!(ch.complete||!ch.live)||replay)for(let m=0;m<390;m+=tf){const s=Math.floor((o+m*6e4)/step)*step;if(!bk.has(s))bk.set(s,{p:[],g:[]})}
+ const nightOn=!replay&&c.night&&M>=390;if(nightOn)for(let m=390;m<1440;m+=tf){const s=Math.floor((o+m*6e4)/step)*step;if(!bk.has(s))bk.set(s,{p:[],g:[]})}
  const out=[];
  for(const [s,e] of [...bk.entries()].sort((x,y)=>x[0]-y[0])){const time=s/1000;
   if(e.p.length){const b=agg(e.p);out.push({time,open:b[0],high:b[1],low:b[2],close:b[3]})}
   else if(e.g.length&&S.ghost){const b=agg(e.g);out.push({time,open:b[0],high:b[1],low:b[2],close:b[3],color:GH,wickColor:GH})}
   else out.push({time})}
- const endKeep=replay||(ch.live&&!ch.complete)?(o+390*6e4)/1000:0;while(out.length&&out[out.length-1].open===undefined&&out[out.length-1].time>=endKeep)out.pop();
+ const endKeep=nightOn?(o+1440*6e4)/1000-tf*60:replay||(ch.live&&!ch.complete)?(o+390*6e4)/1000:0;while(out.length&&out[out.length-1].open===undefined&&out[out.length-1].time>=endKeep)out.pop();
  return out}
 function fidx(T,t){const n=T.length;if(!n)return 0;if(t<=T[0])return 0;if(t>=T[n-1])return n-1+(t-T[n-1])/((T[n-1]-(T[n-2]??T[n-1]-60))||60);let lo=0,hi=n-1;while(hi-lo>1){const m=(lo+hi)>>1;if(T[m]<=t)lo=m;else hi=m}return lo+(t-T[lo])/(T[hi]-T[lo])}
 let PL={},SIG='';
@@ -851,14 +946,15 @@ function draw(){if(!C.ch||!box.offsetParent)return;const c=C,lv=c.lv,ts=chart.ti
   if(atRight&&tf0===S.tf){const last=TIMES.length-1+(vr.to-(old.length-1));ts.setVisibleLogicalRange({from:last-w,to:last})}
   else{const a=fidx(TIMES,tAt(vr.from)),b=fidx(TIMES,tAt(vr.to));ts.setVisibleLogicalRange({from:a,to:b})}}
  ser.applyOptions({lastValueVisible:!S.cut,priceLineVisible:!S.cut});
- S.fanBox=c.fan&&c.M<390?[Math.min(...c.fan.map(r=>r[1])),Math.max(...c.fan.map(r=>r[5]))]:null;
+ const fb=c.fan&&c.M<390?c.fan:c.night&&c.M>=390?c.night.fan:null;
+ S.fanBox=fb?[Math.min(...fb.map(r=>r[1])),Math.max(...fb.map(r=>r[5]))]:null;
  // Preisachse: Beschriftung für IVB und gewähltes Level der gewählten Session
  const keys=[...new Set(['ivb_high','ivb_low',S.sel])].filter(k=>lv[k]!=null),sig=c.d+'|'+keys.join()+'|'+keys.map(k=>lv[k]).join();
  if(sig!==SIG){SIG=sig;for(const k in PL)ser.removePriceLine(PL[k]);PL={};
   for(const k of keys){const sel=k===S.sel;PL[k]=ser.createPriceLine({price:lv[k],lineVisible:false,axisLabelVisible:true,title:'',axisLabelColor:sel?'#FF7A3D':'#5a4a10',axisLabelTextColor:sel?'#111':'#F2D36B'})}}
  if(S.fit){S.fit=false;const o=c.ch.o/1000;
   const back={1:4,5:10,15:48,60:240}[S.tf]*3600;
-  const t=lastBarT()/1000,r=dom()>390?{from:t-back,to:t}:{from:o-(S.tf>5?back*.7:2*3600),to:o+(S.tf>5?back*.3:390*60)};
+  const t=lastBarT()/1000,r=dom()>390?{from:t-back,to:c.night?o+1440*60:t}:{from:o-(S.tf>5?back*.7:2*3600),to:o+(S.tf>5?back*.3:390*60)};
   ts.setVisibleRange(r);S.fitR={r,t:performance.now()}}
  OV.req&&OV.req();ohlc(null);kfor()}
 function ohlc(p){const el=$('ohlc');let b=p&&p.seriesData?p.seriesData.get(ser):null;

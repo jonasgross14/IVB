@@ -215,3 +215,128 @@ def at_vs_beside(t: pd.DataFrame, near: float = 0.06, far: tuple[float, float] =
     pp = (k1 + k2) / (n1 + n2) if n1 + n2 else np.nan
     se = np.sqrt(pp * (1 - pp) * (1 / n1 + 1 / n2)) if n1 and n2 else np.nan
     return {"n": int(n1), "am Level": p1, "daneben": p2, "z": (p1 - p2) / se if se else np.nan}
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Live: Quoten passend zur aktuellen Lage in der laufenden Session
+#
+# Zustände (nur aus Minuten vor dem Stand):
+#   vor     – noch kein Ausbruch aus der IVB
+#   raus    – ausgebrochen, noch nicht zurück (Tiefe = größte Ausdehnung bisher)
+#   zurück  – nach dem Ausbruch wieder in der IVB, Gegenseite noch nicht berührt (Tiefe = vor der Rückkehr)
+#   beide   – beide Seiten der IVB berührt
+# Je Zustand, Tiefe und Tageszeit: was bis Session-Ende passierte. Gezählt wird jeder 5-min-Stand (so ist
+# die Quote genau die Antwort auf „ich bin jetzt in diesem Zustand“); n = Zahl der Sessions dahinter.
+
+LIVE_STEP = 5
+TIME_EDGES = (15, 60, 150, 270, 390)          # Minuten nach Session-Start
+LIVE_COLS = ("n", "out", "ret", "opp", "more", "A", "I", "G")
+
+
+def _bucket(x: float) -> int:
+    for j, (a, b) in enumerate(BUCKETS):
+        if a <= x < b:
+            return j
+    return len(BUCKETS) - 1
+
+
+def live_states(mx: Matrices, hi: np.ndarray, lo: np.ndarray, ivb: int = 15, step: int = LIVE_STEP) -> pd.DataFrame:
+    """Je Session und Stand (alle ``step`` Minuten): Zustand und was danach bis Session-Ende passierte.
+
+    Ausgänge relativ zur Ausbruchsseite: A = Close jenseits der Ausbruchsseite, I = in der IVB,
+    G = jenseits der Gegenseite. Im Zustand „vor“ absolut: A = über, G = unter der IVB.
+    """
+    rows = []
+    n = mx.length
+    for i in range(len(mx.index)):
+        H, L, C = mx.high[i], mx.low[i], mx.close[i]
+        w = hi[i] - lo[i]
+        if not (w > 0) or not np.isfinite(H[ivb:]).all():
+            continue
+        cl = C[n - 1]
+        up = np.flatnonzero(H[ivb:] > hi[i])
+        dn = np.flatnonzero(L[ivb:] < lo[i])
+        fu = up[0] + ivb if len(up) else n
+        fd = dn[0] + ivb if len(dn) else n
+        abs_close = 0 if cl > hi[i] else 2 if cl < lo[i] else 1
+        if fu == n and fd == n:
+            b = n
+        else:
+            is_up = (H[fu] - hi[i]) >= (lo[i] - L[fd]) if fu == fd else fu < fd
+            b = fu if is_up else fd
+            sg = 1 if is_up else -1
+            beyond = np.zeros(n)
+            opp = np.zeros(n)
+            beyond[b:] = ((H[b:] - hi[i]) if is_up else (lo[i] - L[b:])) / w
+            opp[b:] = ((lo[i] - L[b:]) if is_up else (H[b:] - hi[i])) / w
+            ins = np.flatnonzero((C[b:] <= hi[i]) & (C[b:] >= lo[i]))
+            r = ins[0] + b if len(ins) else n
+            oo = np.flatnonzero(opp[b:] > 0)
+            om = oo[0] + b if len(oo) else n
+            cmax = np.maximum.accumulate(beyond)              # bis einschließlich Minute m
+            smax = np.maximum.accumulate(beyond[::-1])[::-1]  # ab Minute m
+            depth = cmax[r] if r < n else cmax[-1]            # vor der Rückkehr
+            rel = 0 if sg * (cl - (hi[i] if is_up else lo[i])) > 0 else \
+                2 if sg * ((lo[i] if is_up else hi[i]) - cl) > 0 else 1
+        for m in range(ivb, n, step):
+            tb = int(np.searchsorted(TIME_EDGES, m, side="right") - 1)
+            row = {"s": i, "t": tb, "out": np.nan, "ret": np.nan, "opp": np.nan, "more": np.nan}
+            if b >= m:
+                row.update(st="vor", d=-1, out=float(b < n), c=abs_close)
+            elif om < m:
+                row.update(st="beide", d=-1, c=rel)
+            elif r < m:
+                row.update(st="zurück", d=_bucket(depth), opp=float(om < n), c=rel)
+            else:
+                dsf = cmax[m - 1]
+                row.update(st="raus", d=_bucket(dsf), ret=float(r < n), opp=float(om < n),
+                           more=float(smax[m] >= dsf + 1), c=rel)
+            rows.append(row)
+    R = pd.DataFrame(rows)
+    for j, k in enumerate("AIG"):
+        R[k] = (R["c"] == j).astype(float)
+    return R
+
+
+def live_table(R: pd.DataFrame) -> dict:
+    """Quoten je Feld „Zustand|Tiefe|Tageszeit“ (Tageszeit * = alle) für den Browser."""
+    out = {}
+    vals = ["out", "ret", "opp", "more", "A", "I", "G"]
+    for by_t in (True, False):
+        keys = ["st", "d", "t"] if by_t else ["st", "d"]
+        g = R.groupby(keys)
+        agg, cnt = g[vals].mean(), g["s"].nunique()
+        for idx, row in agg.iterrows():
+            st, d = idx[0], idx[1]
+            k = f"{st}|{d}|{idx[2] if by_t else '*'}"
+            out[k] = [int(cnt[idx])] + [None if not np.isfinite(v) else round(float(v), 3) for v in row[vals]]
+    return out
+
+
+def live_check(R: pd.DataFrame, test_from: int) -> pd.DataFrame:
+    """Gelernt auf den Sessions vor ``test_from``, geprüft danach: Brier gegen die pauschale Quote
+    (gleiche Tageszeit, ohne Zustand). Geprüft wird jeder 30-min-Stand."""
+    tr, te = R[R["s"] < test_from], R[(R["s"] >= test_from)]
+    te = te.groupby("s").nth(slice(None, None, 6)) if len(te) else te
+    tab = live_table(tr)
+
+    def look(r, col):
+        for t in (r["t"], "*"):
+            v = tab.get(f"{r['st']}|{r['d']}|{t}")
+            if v and v[0] >= 30:
+                return v[1 + ["out", "ret", "opp", "more", "A", "I", "G"].index(col)]
+        return np.nan
+
+    rows = []
+    for col, lab, mask in (("ret", "Rückkehr in die IVB", te["st"] == "raus"),
+                           ("opp", "Gegenseite erreicht", te["st"].isin(["raus", "zurück"])),
+                           ("A", "Close jenseits der Ausbruchsseite", te["st"] != "vor")):
+        x = te[mask]
+        p = np.array([look(r, col) for _, r in x.iterrows()], float)
+        y = x[col].to_numpy(float)
+        base = tr[tr["st"].isin(x["st"].unique())].groupby("t")[col].mean()
+        pb = x["t"].map(base).to_numpy(float)
+        ok = np.isfinite(p) & np.isfinite(pb)
+        rows.append({"Quote": lab, "Stände": int(ok.sum()), "eingetreten": y[ok].mean(),
+                     "Brier live": np.mean((p[ok] - y[ok]) ** 2), "Brier pauschal": np.mean((pb[ok] - y[ok]) ** 2)})
+    return pd.DataFrame(rows)

@@ -24,7 +24,7 @@ ansehen mit `python -m http.server -d site`. Tests: `pip install -r requirements
 
 | Reiter | Inhalt |
 |---|---|
-| **Chart** | Live-Kerzen (1m/5m/15m/1h) mit allen Levels jeder Session, IVB-Zone und grauem Korridor (wohin sich die letzten 100 Sessions ab dieser Uhrzeit bewegt haben). Rechts die zwei nächsten Levels mit Quote bis Session-Ende, nach Session-Ende die Session-Bilanz. IVB-Zone antippen → Rückblick mit Regler, ohne Blick in die Zukunft. Unten: MMT-Werte eintragen. |
+| **Chart** | Live-Kerzen (1m/5m/15m/1h) mit allen Levels jeder Session, IVB-Zone und grauem Korridor (wohin sich die letzten 100 Sessions ab dieser Uhrzeit bewegt haben). Rechts die zwei nächsten Levels mit Quote bis Session-Ende und „Was passiert jetzt?“ (Quoten zur aktuellen Lage: Rückkehr in die IVB, Gegenseite, Close-Lage). Nach Session-Ende die Session-Bilanz und die Nacht bis zur nächsten Session: grauer Korridor bis zur Eröffnung, erwartete Breite der nächsten IVB, Quote für die Berührung der Vortags-IVB. IVB-Zone antippen → Rückblick mit Regler, ohne Blick in die Zukunft. Unten: MMT-Werte eintragen. |
 | **Wahrscheinlichkeiten** | Ganze Historie (IVB ist exakt wie MMT): Was passiert, wenn der Preis die IVB verlässt (Rückkehr, Gegenseite, Close-Lage – je nach Tiefe des Ausbruchs, filterbar nach Zeitraum und Ausbruchszeit)? Wie weit läuft er (Kurve und „nach x Breiten auch y“)? Wo dreht er (Umkehrquote am Level gegen daneben)? `ivb/probability.py` |
 | **Statistik** | Nur MMT-Sessions: „Was ist schon belastbar?“, Szenarien A–G, Verhalten an jedem Level, Levels gegen Zufall. |
 | **Sessions** | Alle Sessions im Chart, Filter nach Szenario. |
@@ -41,7 +41,9 @@ ansehen mit `python -m http.server -d site`. Tests: `pip install -r requirements
   besser als Quoten nur aus MMT-Sessions (Brier 0,070 statt 0,079, pauschal 0,080). Standard wird jede Nacht
   automatisch die Quelle, die in der Selbstkontrolle besser trifft – „nur MMT“ frühestens ab 30 MMT-Sessions.
   Umschaltbar im Chart unter „Einstellungen“.
-* **Grauer Korridor:** aus den letzten 100 Sessions.
+* **Grauer Korridor:** aus den letzten 100 Sessions; nachts aus den letzten 100 Nächten in Prozent vom Preis
+  (an die Schwankung der letzten 20 Nächte angepasst, wenn das in der Prüfung besser trifft).
+* **„Was passiert jetzt?“:** ganze Historie (IVB exakt wie MMT), je Lage, Tiefe und Tageszeit.
 * **Levels:** an MMT-Tagen die MMT-Werte; in den 3 Tagen danach die fortgeschriebenen MMT-Faktoren × eigene
   IVB-Breite (genauer als die eigene Formel, zählen nicht als MMT-Sessions); sonst die eigene Formel.
 
@@ -89,7 +91,8 @@ Selbstkontrolle nur Sessions vor dem betrachteten Tag (Test: `tests/test_session
   Rechenkern der Website nach und vergleicht Levels, Ereignis-Minuten, Szenario und Verlauf mit den
   Python-Werten. Läuft nach jedem Build; bei Abweichungen wird die Action rot.
 * **Selbstkontrolle** (Reiter Validierung): Trefferquote des Korridors (Soll 50 / 80 %), Kalibrierung und
-  Brier-Score der Quoten, eigene Levels gegen MMT.
+  Brier-Score der Quoten, eigene Levels gegen MMT, Quoten zur aktuellen Lage und Nacht-Vorschau (jeweils auf dem
+  letzten Jahr geprüft, gegen eine pauschale Quote).
 * **Nachbau des MMT-Algorithmus (Stand 21 Tage):** Gesucht wurde mit Quantilen über 1–20 Sessions,
   Fehlausbrüchen, Gegenbewegung, Close- statt Docht-Extensions (1m bis 1h) und Fenstern bis 24 h. Eine exakte
   Formel ist noch nicht gefunden (bester Treffer ≈ 0,04 Breiten bei PROT). Gesichert: MMT rechnet in
@@ -108,7 +111,8 @@ ivb/
   levels.py              PROT, EXT AVG/STD, PD IVB (ohne Look-ahead)
   scenarios.py           Minuten-Matrizen, Ereignisse, Szenarien
   stats.py, patterns.py  Statistik, Muster gegen Zufall
-  probability.py         Ausbruch, Rückkehr, Reichweite, Wendepunkte (Wahrscheinlichkeiten)
+  probability.py         Ausbruch, Rückkehr, Reichweite, Wendepunkte (Wahrscheinlichkeiten), Quoten zur aktuellen Lage
+  overnight.py           Nacht bis zur nächsten Session: Korridor, nächste IVB, Vortags-IVB
   validation.py          MMT-Werte laden, einsetzen, fortschreiben
   selfcheck.py           Selbstkontrolle von Korridor und Quoten
   style.py               Farben und Labels der Levels
