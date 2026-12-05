@@ -1,0 +1,7 @@
+// Cloudflare Worker, der nur die fertige Website aus site/ ausliefert (kein eigener Code).
+// "name" muss dem Namen des Workers im Cloudflare-Dashboard entsprechen.
+{
+  "name": "ivb",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "./site" }
+}

@@ -1,0 +1,211 @@
+# Referenzwerte aus dem MMT-Indikator "IVB & Extension Levels v3.2.5"
+# (Session 14:30–21:00 UTC, Calibration Depth 10, Protection Reliability 80 %).
+# Abgelesen aus Screenshots bzw. in der App eingetragen. Nicht gezeichnete Levels fehlen.
+'2026-11-15':
+  ivb_high: 65000
+  ivb_mid: 64716.7
+  ivb_low: 64433.3
+  prot_up: 65408.4
+  prot_dn: 64024.9
+  ext_avg_up: 66322.4
+  std1_up: 67654.7
+  ext_avg_dn: 63110.9
+  std1_dn: 61778.6
+  pd_ivb_high: 66345.4
+  pd_ivb_mid: 66112.2
+  pd_ivb_low: 65879
+'2026-11-16':
+  ivb_high: 65679.2
+  ivb_mid: 65034.4
+  ivb_low: 64389.7
+  prot_dn: 63767.1
+  pd_ivb_high: 65000
+'2026-11-17':
+  ivb_high: 65425.5
+  ivb_mid: 65096.8
+  ivb_low: 64768.1
+  prot_dn: 64500.8
+  ext_avg_dn: 63690.6
+  pd_ivb_high: 65679.2
+  pd_ivb_mid: 65034.4
+  pd_ivb_low: 64389.7
+'2026-11-18':
+  ivb_high: 64062.6
+  ivb_mid: 63550.8
+  ivb_low: 63038.9
+  prot_dn: 62622.7
+  ext_avg_dn: 61464.7
+  pd_ivb_low: 64768.1
+'2026-11-19':
+  ivb_high: 64030.1
+  ivb_mid: 63910.6
+  ivb_low: 63791.1
+  prot_dn: 63693.9
+  ext_avg_dn: 63421.9
+  std1_dn: 63029.2
+  std2_dn: 62636.6
+  std3_dn: 62243.9
+  pd_ivb_high: 64062.6
+  pd_ivb_mid: 63550.8
+'2026-11-20':
+  ivb_high: 62120
+  ivb_mid: 61751.9
+  ivb_low: 61383.7
+  prot_dn: 61084.4
+  ext_avg_dn: 60191.4
+  std1_dn: 58775.6
+  std2_dn: 57359.8
+  std3_dn: 55943.9
+'2026-11-21':
+  ivb_high: 60531
+  ivb_mid: 60331
+  ivb_low: 60131
+  prot_dn: 59968.4
+  ext_avg_dn: 59451.3
+  std1_dn: 58638.8
+  std2_dn: 57826.3
+  pd_ivb_low: 61383.7
+'2026-11-22':
+  ivb_high: 61035
+  ivb_mid: 60811.3
+  ivb_low: 60587.6
+  prot_dn: 60405.7
+  ext_avg_up: 61796.3
+  std1_up: 62704.8
+  std2_up: 63613.2
+  std3_up: 64521.7
+  ext_avg_dn: 59826.3
+  std1_dn: 58917.8
+  std2_dn: 58009.4
+  pd_ivb_high: 60531
+  pd_ivb_mid: 60331
+  pd_ivb_low: 60131
+'2026-11-23':
+  ivb_high: 64312.9
+  ivb_mid: 63697.4
+  ivb_low: 63082
+  prot_dn: 62661.7
+  ext_avg_dn: 61098.2
+  std1_dn: 58581.6
+  pd_ivb_high: 61035
+  pd_ivb_mid: 60811.3
+  pd_ivb_low: 60587.6
+'2026-11-24':
+  ivb_high: 60675.7
+  ivb_mid: 60352.4
+  ivb_low: 60029
+  prot_dn: 59808.2
+  ext_avg_dn: 58967.6
+  pd_ivb_high: 64312.9
+  pd_ivb_mid: 63697.4
+  pd_ivb_low: 63082
+'2026-11-25':
+  ivb_high: 58265.0
+  ivb_low: 57320.1
+  prot_up: 58587.6
+  prot_dn: 56997.5
+  ext_avg_up: 59729.8
+  pd_ivb_high: 60675.7
+  pd_ivb_mid: 60352.4
+  pd_ivb_low: 60029.0
+  std1_up: 61638.7
+'2026-11-26':
+  ivb_high: 60929.8
+  ivb_low: 60674.1
+  prot_dn: 60595.5
+  ext_avg_dn: 60268.1
+  std1_dn: 59747.9
+  std2_dn: 59227.8
+  std3_dn: 58707.7
+'2026-11-27':
+  ivb_high: 61415.0
+  ivb_low: 59744.4
+  prot_dn: 59056.5
+  pd_ivb_high: 60929.8
+  pd_ivb_mid: 60801.9
+  pd_ivb_low: 60674.1
+'2026-11-28':
+  ivb_high: 59428.6
+  ivb_mid: 59334.4
+  ivb_low: 59240.1
+  prot_up: 59499.6
+  prot_dn: 59169.1
+'2026-11-29':
+  ivb_high: 60166.9
+  ivb_mid: 59877.0
+  ivb_low: 59587.1
+  prot_up: 60369.2
+  ext_avg_up: 61114.8
+  pd_ivb_high: 59428.6
+  pd_ivb_mid: 59334.4
+  pd_ivb_low: 59240.1
+'2026-11-30':
+  ivb_high: 59558.8
+  ivb_mid: 59284.5
+  ivb_low: 59010.2
+  prot_dn: 58772.4
+  ext_avg_dn: 58079.3
+  std1_dn: 56966.9
+  std2_dn: 55854.5
+  std3_dn: 54742.1
+  pd_ivb_high: 60166.9
+  pd_ivb_mid: 59877.0
+  pd_ivb_low: 59587.1
+'2026-12-01':
+  ivb_high: 60848.0
+  ivb_mid: 60479.9
+  ivb_low: 60111.8
+  prot_up: 61167.1
+  ext_avg_up: 61856.2
+  std1_up: 62737.0
+  std2_up: 63617.8
+  std3_up: 64498.6
+  pd_ivb_high: 59558.8
+  pd_ivb_mid: 59284.5
+  pd_ivb_low: 59010.2
+'2026-12-02':
+  ivb_high: 59666.8
+  ivb_mid: 59497.4
+  ivb_low: 59328.0
+  prot_up: 59843.1
+  prot_dn: 59151.7
+  ext_avg_up: 60139.9
+  ext_avg_dn: 58854.9
+  std1_up: 60536.8
+  std1_dn: 58458.0
+  std2_up: 60933.6
+  std2_dn: 58061.2
+  std3_up: 61330.5
+  std3_dn: 57664.3
+  pd_ivb_high: 60848.0
+  pd_ivb_mid: 60479.9
+  pd_ivb_low: 60111.8
+'2026-12-03':
+  ivb_high: 53762.0
+  ivb_mid: 53191.0
+  ivb_low: 52620.0
+  prot_up: 54311.4
+  prot_dn: 52070.6
+  ext_avg_up: 55135.6
+  ext_avg_dn: 51246.4
+  std1_up: 56077.6
+  std1_dn: 50304.4
+  std2_up: 57019.7
+  std2_dn: 49362.3
+  std3_up: 57961.7
+  std3_dn: 48420.3
+  pd_ivb_high: 59666.8
+  pd_ivb_mid: 59497.4
+  pd_ivb_low: 59328.0
+'2026-12-04':
+  ivb_high: 52169.5
+  ivb_mid: 51716.7
+  ivb_low: 51263.8
+  prot_dn: 50828.1
+  ext_avg_dn: 50202.1
+  std1_dn: 49467.7
+  std2_dn: 48733.3
+  std3_dn: 47998.9
+  pd_ivb_high: 53762.0
+  pd_ivb_mid: 53191.0
+  pd_ivb_low: 52620.0
