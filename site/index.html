@@ -30,7 +30,7 @@ dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:0;f
 ul.tight{margin:0;padding-left:18px}ul.tight li{margin:3px 0}
 .eq{width:100%;height:180px;margin-top:10px}
 .hl{margin:4px 0 14px}.hl h2{margin:0;font-size:clamp(22px,2.6vw,32px);line-height:1.15;text-wrap:balance}.hl .h2{color:#A6ADB8}.h3{color:var(--mut);margin:8px 0 0;font-size:15px}
-.grp{display:flex;align-items:center;gap:4px}
+.grp{display:flex;align-items:center;gap:4px}.sess{font-weight:600;color:#C9CED6}.sess em{font-style:normal;color:var(--mut);font-weight:400}.rew{min-height:34px;padding:0 12px}.scrub[hidden]{display:none}.golive{min-height:34px;padding:0 12px;background:#FF7A3D;color:#111;border:0;border-radius:8px;font-weight:700}
 button,select{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:8px;min-height:38px;padding:0 12px;font:inherit;cursor:pointer}
 select{max-width:min(380px,62vw)}
 .lnk{background:none;border:0;color:#9fb4c8;padding:0 4px;min-height:32px;text-decoration:underline;text-underline-offset:3px}
@@ -94,14 +94,14 @@ select{max-width:min(380px,62vw)}
  </aside>
  <div class='chartbox'>
   <div class='chead'>
-   <div class='grp'><button id='prev' aria-label='Tag zurück'>‹</button><select id='day'></select><button id='next' aria-label='Tag vor'>›</button></div>
+   <span id='sess' class='sess'></span><button id='golive' class='golive' hidden>● Zurück zu Live</button><button id='rewind' class='rew'>⏪ Session zurückspulen</button>
    <span class='leg'><span><i class='sw s1'></i>Hälfte war hier</span><span><i class='sw s2'></i>die meisten waren hier</span></span>
    <span class='grp seg' id='tf'><button data-v='1'>1m</button><button data-v='5'>5m</button><button data-v='15'>15m</button><button data-v='60'>1h</button></span><span class='grp'><button id='zo' aria-label='herauszoomen'>−</button><button id='zi' aria-label='hineinzoomen'>+</button><button id='zr' aria-label='ganze Session'>⤢</button></span>
    <span class='left'><span class='prog'><i id='progi'></i></span><span id='left'></span></span>
   </div>
   <div class='cvw'><div id='cv'></div><div id='ohlc'></div></div>
-  <div class='scrub'><button id='play' aria-label='Abspielen'>▶</button><button id='mm' aria-label='5 Minuten zurück'>−5</button>
-   <input type='range' id='m' min='15' max='390' step='1' value='120' aria-label='Uhrzeit'><button id='mp' aria-label='5 Minuten vor'>+5</button><b id='mt'></b></div>
+  <div class='scrub'><button id='play' aria-label='Abspielen'>▶</button><button id='mm' aria-label='5 Minuten zurück'>−5 min</button>
+   <input type='range' id='m' min='15' max='390' step='1' value='120' aria-label='Uhrzeit'><button id='mp' aria-label='5 Minuten vor'>+5 min</button><b id='mt'></b></div>
  </div>
 </div></section><section id='s-statistik' class='tab'>
 <h2>Statistik · 20 Sessions mit MMT-Werten</h2>
@@ -235,7 +235,7 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
   (n<30?' <span style="color:#FFB74D">Unter 30 Fällen sind die Quoten grob.</span>':'');
  const rest=390-M;$('left').textContent=rest<=0?(tl?(Date.now()<nx?`nächste IVB in ${dur((nx-Date.now())/6e4)}`:'nächste IVB läuft'):'Session beendet'):`noch ${dur(rest)}`+(c.ch.live&&!c.ch.complete&&M>=liveMax(c.d)?' · live':'');
  $('progi').style.width=(M/390*100)+'%';
- $('mt').textContent=M>=390?'Session-Ende':clock(o,M)+' Uhr';syncTf();
+ $('mt').textContent=M>=390?'Session-Ende':clock(o,M)+' Uhr';syncTf();sessUI();
  $('nfan').textContent=`Aus ${n} vergleichbaren ${bn}`;
  // Liste
  const all=Object.values(c.L);
@@ -313,7 +313,7 @@ function overlay(cx,sz,bg){const c=C;if(!c.ch||TIMES.length<2)return;const o=c.c
    if(s===lastSeg)lab.push({y,t:st[0]+' '+fmt(v),col:sel?'#FF7A3D':st[1],x:xb})}}
  // Beschriftungen am rechten Ende des jüngsten sichtbaren Abschnitts, ohne Überlappung
  lab.sort((a,b)=>a.y-b.y);for(let i=1;i<lab.length;i++)if(lab[i].y-lab[i-1].y<13)lab[i].y=lab[i-1].y+13;
- cx.textAlign='right';for(const l of lab){const x=Math.min(l.x,W)-4,w=cx.measureText(l.t).width+6;cx.fillStyle='rgba(21,25,34,.8)';cx.fillRect(x-w+3,l.y-11,w,12);cx.fillStyle=l.col;cx.fillText(l.t,x,l.y-2)}
+ for(const l of lab){const w=cx.measureText(l.t).width+6;let x=Math.min(l.x,W)-4;const rt=x-w>4;if(!rt)x=Math.max(l.x,0)+6;cx.textAlign=rt?'right':'left';cx.fillStyle='rgba(21,25,34,.8)';cx.fillRect(rt?x-w+3:x-3,l.y-11,w,12);cx.fillStyle=l.col;cx.fillText(l.t,x,l.y-2)}
  cx.lineWidth=1;
  if(S.cut){const x=X(M),yp=Y(c.price);if(x!=null){cx.strokeStyle='#8a919c';cx.setLineDash([3,4]);cx.beginPath();cx.moveTo(Math.round(x)+.5,0);cx.lineTo(Math.round(x)+.5,sz.height);cx.stroke();cx.setLineDash([]);
   cx.fillStyle='#C9CED6';cx.textAlign='center';cx.font='11.5px Inter,system-ui,sans-serif';cx.fillText('Stand '+clock(c.ch.o,M),x,sz.height-8);if(yp!=null){cx.fillStyle='#fff';cx.beginPath();cx.arc(x,yp,3.5,0,7);cx.fill()}}}
@@ -373,7 +373,8 @@ function draw(){if(!C.ch||!box.offsetParent)return;const c=C,lv=c.lv,ts=chart.ti
  const tAt=i=>{const n=old.length;if(!n)return null;if(i<=0)return old[0]+i*(old[1]-old[0]||60);if(i>=n-1)return old[n-1]+(i-n+1)*(old[n-1]-old[n-2]||60);const a=Math.floor(i);return old[a]+(i-a)*(old[a+1]-old[a])};
  const atRight=vr&&old.length&&vr.to>=old.length-2,tf0=draw.tf;draw.tf=S.tf;
  const data=series();TIMES=data.map(x=>x.time);ser.setData(data);
- if(!S.fit&&vr&&old.length){const w=vr.to-vr.from;
+ const fr=S.fitR&&performance.now()-S.fitR.t<600?S.fitR:null;if(fr&&!S.fit)ts.setVisibleRange(fr.r);
+ else if(!S.fit&&vr&&old.length){const w=vr.to-vr.from;
   if(atRight&&tf0===S.tf){const last=TIMES.length-1+(vr.to-(old.length-1));ts.setVisibleLogicalRange({from:last-w,to:last})}
   else{const a=fidx(TIMES,tAt(vr.from)),b=fidx(TIMES,tAt(vr.to));ts.setVisibleLogicalRange({from:a,to:b})}}
  ser.applyOptions({lastValueVisible:!S.cut,priceLineVisible:!S.cut});
@@ -384,8 +385,8 @@ function draw(){if(!C.ch||!box.offsetParent)return;const c=C,lv=c.lv,ts=chart.ti
   for(const k of keys){const sel=k===S.sel;PL[k]=ser.createPriceLine({price:lv[k],lineVisible:false,axisLabelVisible:true,title:'',axisLabelColor:sel?'#FF7A3D':'#5a4a10',axisLabelTextColor:sel?'#111':'#F2D36B'})}}
  if(S.fit){S.fit=false;const o=c.ch.o/1000;
   const back={1:4,5:10,15:48,60:240}[S.tf]*3600;
-  if(dom()>390){const t=lastBarT()/1000;ts.setVisibleRange({from:t-back,to:t})}
-  else ts.setVisibleRange({from:o-(S.tf>5?back*.7:2*3600),to:o+(S.tf>5?back*.3:390*60)})}
+  const t=lastBarT()/1000,r=dom()>390?{from:t-back,to:t}:{from:o-(S.tf>5?back*.7:2*3600),to:o+(S.tf>5?back*.3:390*60)};
+  ts.setVisibleRange(r);S.fitR={r,t:performance.now()}}
  OV.req&&OV.req();ohlc(null);kfor()}
 function ohlc(p){const el=$('ohlc');let b=p&&p.seriesData?p.seriesData.get(ser):null;
  if(!b||b.open===undefined){const d=ser.data();for(let i=d.length-1;i>=0;i--)if(d[i].open!==undefined){b=d[i];break}}
@@ -394,12 +395,23 @@ function ohlc(p){const el=$('ohlc');let b=p&&p.seriesData?p.seriesData.get(ser):
 chart.subscribeCrosshairMove(p=>ohlc(p&&p.time?p:null));
 let rq=0;function drawSoon(){if(rq)return;rq=setTimeout(()=>{rq=0;draw()},250)}
 
-const sel=$('day'),mi=$('m');
-function fillDays(){const h=CH.slice().reverse().map(d=>{const c=D.charts[d];return`<option value='${d}'>${dayLabel(d)} · ${c.live&&!c.complete?'läuft (live)':D.scenarios[c.scen]||''}${c.live?' · '+c.src:''}</option>`}).join('');if(sel.innerHTML!==h)sel.innerHTML=h;if(S.day)sel.value=S.day}
-function setDay(d){S.day=d;sel.value=d;S.pinned=false;S.sel=null;S.fit=true;loadM1(d);const lm=liveMax(d);if(S.M>lm)S.M=lm;mi.max=lm;mi.value=S.M;mmtForm();render()}
-sel.onchange=()=>setDay(sel.value);
-$('prev').onclick=()=>{const i=CH.indexOf(S.day);if(i>0)setDay(CH[i-1])};
-$('next').onclick=()=>{const i=CH.indexOf(S.day);if(i<CH.length-1)setDay(CH[i+1])};
+const mi=$('m');
+function fillDays(){}
+// Kopfzeile des Charts: live oder Rückblick auf eine Session
+const isLive=()=>S.day===CH[CH.length-1]&&S.M>=liveMax(S.day);
+function sessUI(){const d=S.day,c=D.charts[d];if(!c)return;const live=isLive(),sc=c.live&&!c.complete?'läuft':D.scenarios[c.scen]||'';
+ $('sess').innerHTML=live?`Live <em>· Session ${dayLabel(d)}${sc?' · '+sc:''}</em>`:`Rückblick <em>· ${dayLabel(d)}${sc?' · '+sc:''} · Stand ${clock(c.o,Math.min(S.M,389))}</em>`;
+ $('golive').hidden=live;$('rewind').hidden=!live;document.querySelector('.scrub').hidden=live}
+function goLive(){const d=CH[CH.length-1];S.M=390;setDay(d);S.M=liveMax(d);mi.value=S.M;render()}
+$('golive').onclick=goLive;
+$('rewind').onclick=()=>{S.M=Math.max(15,Math.min(liveMax(S.day),390)-30);mi.value=S.M;S.fit=true;render()};
+function setDay(d,keep){S.day=d;S.pinned=false;S.sel=null;S.fit=!keep;loadM1(d);const lm=liveMax(d);if(S.M>lm)S.M=lm;mi.max=lm;mi.value=S.M;mmtForm();render()}
+// Antippen der IVB-Zone einer Session im Chart: diese Session im Rückblick ab der angetippten Uhrzeit
+chart.subscribeClick(p=>{if(!p||!p.point||p.time==null)return;const t=p.time*1000,pr=ser.coordinateToPrice(p.point.y);if(pr==null)return;
+ for(const d of CH){const ch=D.charts[d];if(!ch||!ch.lv)continue;const m=Math.floor((t-ch.o)/6e4);if(m<0||m>=390)continue;
+  const w=ch.lv.ivb_high-ch.lv.ivb_low,tol=Math.max(w*.5,Math.abs(ser.coordinateToPrice(p.point.y+14)-pr));
+  if(pr>ch.lv.ivb_high+tol||pr<ch.lv.ivb_low-tol)return;
+  const M=Math.max(15,Math.min(liveMax(d),m+S.tf));if(d!==S.day){S.M=M;setDay(d)}S.M=M;mi.value=M;render();return}});
 document.querySelectorAll('#basis button').forEach(b=>b.onclick=()=>{S.basis=b.dataset.v;if(!S.stTouched){S.status=S.basis==='hist';$('o_status').checked=S.status}syncCtl();render()});
 function syncCtl(){document.querySelectorAll('#basis button').forEach(b=>b.classList.toggle('on',b.dataset.v===S.basis));$('kwrap').style.display=S.basis==='hist'?'flex':'none';
  document.querySelector("#basis [data-v=mmt]").textContent=`MMT-Sessions (${D.mmt.reduce((a,b)=>a+b,0)})`;
