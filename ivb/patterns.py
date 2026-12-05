@@ -181,7 +181,7 @@ def level_vs_random(mx: Matrices, lv: pd.DataFrame, days, r_w: float = 0.25) -> 
     spec = [("ivb_high", "res"), ("ivb_low", "sup"), ("prot_up", "res"), ("prot_dn", "sup"),
             ("ext_avg_up", "res"), ("ext_avg_dn", "sup"), ("std1_up", "res"), ("std1_dn", "sup"),
             ("pd_ivb_high", "res"), ("pd_ivb_low", "sup")]
-    from .charts import LEVEL_STYLE
+    from .style import LEVEL_STYLE
     rows = []
     for col, mode in spec:
         lvl = L[col].to_numpy(float)

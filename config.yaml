@@ -1,6 +1,5 @@
 # IVB-Dashboard – zentrale Parameter.
-# Alles hier ist Standardwert; die meisten Werte lassen sich in der App per Regler
-# überschreiben (gilt nur für die laufende Browser-Sitzung).
+# Änderungen wirken nach dem nächsten Build der Website (Push auf main startet ihn automatisch).
 
 data:
   symbol: BTCUSDT

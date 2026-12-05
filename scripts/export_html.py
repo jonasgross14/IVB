@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 from ivb import data as D  # noqa: E402
 from ivb.backtest import BTParams, metrics, run  # noqa: E402
-from ivb.charts import LEVEL_STYLE  # noqa: E402
+from ivb.style import LEVEL_STYLE  # noqa: E402
 from ivb.config import LevelParams, ScenarioParams, SessionParams, data_dir, load_config  # noqa: E402
 from ivb.levels import compute_levels  # noqa: E402
 from ivb.patterns import PatternParams, level_vs_random, with_controls  # noqa: E402
@@ -201,7 +201,12 @@ def main(out: Path, site: bool = False) -> None:
     if not site:
         for k, v in m1.items():
             charts[k]["m1"] = v
+    # Selbstkontrolle der Quoten: beide Quellen, die bessere wird Standard auf der Seite
+    ismmt = [int(d in basis) for d in pool]
+    f_last, f_mmt = SC.level_forecasts(T, path, ismmt, "last"), SC.level_forecasts(T, path, ismmt, "mmt")
+    qcmp = SC.compare_bases(f_last, f_mmt, sum(ismmt))
     META = {"charts": charts, "months": sorted(POOL), "live": LIVE, "lazy1": site, "fan_n": SC.FAN_N,
+            "q_n": SC.QUOTE_N, "qbasis": qcmp["best"],
             "style": {k: [v[0], v[1], v[2]] for k, v in LEVEL_STYLE.items()}, "scenarios": SCENARIOS}
 
     sec = {"chart": CHART_HTML}
@@ -310,16 +315,22 @@ def main(out: Path, site: bool = False) -> None:
 {table(tv, {"Preis": "{:,.0f}", "SL": "{:,.0f}", "TP": "{:,.0f}", "CRV": "{:.1f}", "R": "{:+.2f}"}, rowattr=lambda i: f"class='go' data-day='{dkeys[i]}'") if len(tv) else '<p>keine Trades</p>'}</div>"""
 
     # ------------------------------------------------------------------ Sessions
-    srows = pd.DataFrame({"Datum": [day(x) for x in basis], "Szenario": E["scenario"].map(SCENARIOS).values,
-                          "Levels": lv.loc[basis, "level_src"].values, "IVB High": lv.loc[basis, "ivb_high"].values,
-                          "IVB Low": lv.loc[basis, "ivb_low"].values, "Breite $": lv.loc[basis, "ivb_width"].values,
-                          "PROT UP": lv.loc[basis, "prot_up"].values, "PROT DN": lv.loc[basis, "prot_dn"].values,
-                          "EXT AVG UP": lv.loc[basis, "ext_avg_up"].values, "EXT AVG DN": lv.loc[basis, "ext_avg_dn"].values,
-                          "Lage zum Vortag": lv.loc[basis, "pd_position"].values})[::-1]
-    skeys = [f"{x:%Y-%m-%d}" for x in basis[::-1]]
+    sd = shown[::-1]
+    sc_ = ev.loc[sd, "scenario"]
+    srows = pd.DataFrame({"Datum": [day(x) for x in sd], "Szenario": sc_.map(SCENARIOS).values,
+                          "Levels": lv.loc[sd, "level_src"].values, "IVB High": lv.loc[sd, "ivb_high"].values,
+                          "IVB Low": lv.loc[sd, "ivb_low"].values, "Breite $": lv.loc[sd, "ivb_width"].values,
+                          "PROT UP": lv.loc[sd, "prot_up"].values, "PROT DN": lv.loc[sd, "prot_dn"].values,
+                          "EXT AVG UP": lv.loc[sd, "ext_avg_up"].values, "EXT AVG DN": lv.loc[sd, "ext_avg_dn"].values,
+                          "Lage zum Vortag": lv.loc[sd, "pd_position"].values})
+    skeys = [f"{x:%Y-%m-%d}" for x in sd]
+    scs = sc_.tolist()
+    n_f = len(sd) - n_b
+    filt = "".join(f"<button data-v='{k}'>{esc(v)} ({scs.count(k)})</button>" for k, v in SCENARIOS.items() if k in scs)
     sec["sessions"] = f"""
-<h2>Sessions mit MMT-Werten ({n_b})</h2><p class='lead'>Zeile antippen → Session im Chart.</p>
-<div class='card'>{table(srows, {c: '{:,.0f}' for c in ['IVB High', 'IVB Low', 'Breite $', 'PROT UP', 'PROT DN', 'EXT AVG UP', 'EXT AVG DN']}, rowattr=lambda i: f"class='go' data-day='{skeys[i]}'")}</div>"""
+<h2>Sessions im Chart ({len(sd)})</h2><p class='lead'>{n_b} mit MMT-Werten{f", {n_f} mit fortgeschriebenen MMT-Faktoren (zählen nicht zur Statistik)" if n_f else ""}. Zeile antippen → Session im Chart.</p>
+<div class='grp seg wrapb' id='sfilt'><button data-v='' class='on'>alle</button>{filt}</div>
+<div class='card'>{table(srows, {c: '{:,.0f}' for c in ['IVB High', 'IVB Low', 'Breite $', 'PROT UP', 'PROT DN', 'EXT AVG UP', 'EXT AVG DN']}, rowattr=lambda i: f"class='go' data-day='{skeys[i]}' data-sc='{scs[i]}'")}</div>"""
 
     # ------------------------------------------------------------------ Validierung
     cmp_ = compare(lv0, ref).dropna(subset=["Berechnet"])
@@ -329,11 +340,16 @@ def main(out: Path, site: bool = False) -> None:
                                                             "Ø |Diff| %": (g["Diff $"].abs() / g["MMT"] * 100).mean(),
                                                             "exakt (< 0,1 $)": (g["Diff $"].abs() < 0.1).mean() * 100}),
                                        include_groups=False).reset_index()
+    ivbg = agg[agg["Gruppe"] == "IVB / PD IVB"]
+    ivb_txt = ("" if ivbg.empty else
+               f"IVB und Vortags-IVB stimmen mit MMT überein ({ivbg['Werte'].iloc[0]:.0f} Werte, "
+               f"{ivbg['exakt (< 0,1 $)'].iloc[0]:.0f} % exakt). ")
     sec["validierung"] = f"""
-<h2>Validierung · eigene Berechnung gegen MMT</h2>
-<div class='card'>{table(agg, {'Werte': '{:.0f}', 'Ø |Diff| $': '{:,.1f}', 'Ø |Diff| %': '{:.2f}', 'exakt (< 0,1 $)': '{:.0f} %'})}
-<p class='note'>IVB und Vortags-IVB stimmen exakt. PROT und EXT/STD kalibriert MMT selbst; deshalb nutzt das Dashboard an diesen Tagen die eingetragenen MMT-Werte. In der Historie (Chart-Basis „ganze Historie“) sind PROT/EXT angenähert.</p></div>
-{selfcheck_html(path, T, [int(d in basis) for d in pool], SC.carry_vs_formula(lv0, ref))}"""
+<h2>Validierung</h2>
+<div class='card'><h3>Levels: eigene Rechnung gegen MMT</h3>
+<p class='note'>{ivb_txt}PROT und EXT/STD kalibriert MMT selbst – exakt nachbauen ließ sich das bisher nicht. Deshalb gilt: an Tagen mit MMT-Eintrag die MMT-Werte, in den {CARRY_DAYS} Tagen danach die fortgeschriebenen MMT-Faktoren × eigene IVB-Breite, sonst die eigene Formel. Mittlere Abweichung zu MMT in IVB-Breiten (kleiner ist besser):</p>
+{carry_html(SC.carry_vs_formula(lv0, ref))}</div>
+{selfcheck_html(path, ismmt, f_last, f_mmt, qcmp)}"""
 
     tabs = [("chart", "Chart"), ("statistik", "Statistik"), ("backtest", "Backtest"), ("sessions", "Sessions"),
             ("validierung", "Validierung")]
@@ -407,7 +423,7 @@ def verdict(n: int, lo: float, hi: float) -> str:
     return "Vorteil belegt" if lo > 0 else "Nachteil belegt" if hi < 0 else "offen"
 
 
-def selfcheck_html(path, T, ismmt, cf=None) -> str:
+def selfcheck_html(path, ismmt, f_last, f_mmt, qcmp) -> str:
     """Abschnitt „Selbstkontrolle": wie gut Korridor und Level-Quoten bisher getroffen haben."""
     n = len(path)
     mm = [i for i, f in enumerate(ismmt) if f]
@@ -419,34 +435,39 @@ def selfcheck_html(path, T, ismmt, cf=None) -> str:
                      "Prüfpunkte": r["n"]})
     fan = table(pd.DataFrame(rows), {"im dunklen Band (Soll 50 %)": "{:.0f} %", "im hellen Band (Soll 80 %)": "{:.0f} %",
                                      "Prüfpunkte": "{:,.0f}"})
-    f = SC.level_forecasts(T, path, ismmt)
+    names = {"last": f"letzte {SC.QUOTE_N} Sessions", "mmt": f"nur MMT-Sessions ({len(mm)})"}
+    f = f_last if qcmp["best"] == "last" else f_mmt
     if f.empty:
         lev = "<p class='note'>Noch zu wenige MMT-Sessions für eine Prüfung.</p>"
     else:
         b, b0 = SC.brier(f)
+        cmp_ = pd.DataFrame([{"Quelle der Quoten": names[k] + (" · Standard" if k == qcmp["best"] else ""),
+                              "Brier-Score": qcmp[k]} for k in ("last", "mmt")])
         lev = (table(SC.level_table(f), {"Quoten": "{:,.0f}", "angezeigt": "{:.0f} %", "eingetreten": "{:.0f} %"})
-               + f"<p class='note'>{len(f):,} Quoten aus {f['tag'].nunique()} MMT-Sessions".replace(",", " ")
+               + f"<p class='note'>Standard-Quelle „{names[qcmp['best']]}“: {len(f):,} Quoten an {f['tag'].nunique()} MMT-Sessions".replace(",", " ")
                + f" · Brier-Score {b:.3f} (eine pauschale Quote ohne Level-Wissen hätte {b0:.3f} – kleiner ist besser)".replace(".", ",")
-               + ". Gut ist es, wenn „angezeigt“ und „eingetreten“ in jeder Zeile nah beieinander liegen. Mit jeder "
-               "eingetragenen Session wird die Prüfung aussagekräftiger.</p>")
+               + ". Gut ist es, wenn „angezeigt“ und „eingetreten“ in jeder Zeile nah beieinander liegen.</p>"
+               + f"<h3>Welche Quelle trifft besser?</h3>{table(cmp_, {'Brier-Score': '{:.4f}'})}"
+               + f"<p class='note'>Beide Quellen auf denselben {qcmp['n']:,} Quoten verglichen.".replace(",", " ")
+               + f" Standard auf der Seite wird automatisch die bessere – „nur MMT“ frühestens ab {SC.MMT_MIN} MMT-Sessions."
+               " Umschalten geht im Chart unter „Einstellungen“.</p>")
     return f"""
 <h2>Selbstkontrolle der Prognosen</h2><p class='lead'>Jede Nacht neu gerechnet, ohne Blick in die Zukunft – genau so, wie die Seite es an jedem Tag gezeigt hätte (Uhrzeiten 16:00, 16:30, 17:30, 18:30, 19:30, 20:30).</p>
 <div class='card'><h3>Grauer Korridor</h3><p class='note'>Aus den letzten {SC.FAN_N} Sessions vor dem jeweiligen Tag (alle Tage – der Korridor braucht keine MMT-Werte). Wie oft lag der tatsächliche Verlauf im Band?</p>{fan}</div>
-<div class='card'><h3>Levels an Tagen ohne MMT-Eintrag</h3><p class='note'>Mittlere Abweichung zu den später eingetragenen MMT-Werten, in IVB-Breiten (kleiner ist besser). Fehlt für einen Tag der Eintrag, nimmt die Seite die MMT-Faktoren der letzten {CARRY_DAYS} Tage × die eigene IVB-Breite („fortgeschrieben“), sonst die eigene Formel. Solche Tage zählen nicht als MMT-Sessions.</p>{carry_html(cf if cf is not None else pd.DataFrame())}</div>
-<div class='card'><h3>Quoten in „Nächste Levels“</h3><p class='note'>Aus den früheren MMT-Sessions. Zeigt die Seite z. B. 30–50 %, sollte das Level in etwa 40 % dieser Fälle auch erreicht worden sein.</p>{lev}</div>"""
+<div class='card'><h3>Quoten in „Nächste Levels“</h3><p class='note'>Geprüft an den MMT-Sessions. Zeigt die Seite z. B. 30–50 %, sollte das Level in etwa 40 % dieser Fälle auch erreicht worden sein.</p>{lev}</div>"""
 
 
 CHART_HTML = """
 <div class='hl'><h2 id='h1'></h2><h2 id='h2' class='h2'></h2><p id='h3' class='h3'></p></div>
 <div class='main'>
  <aside class='side'>
-  <div class='sideh'><b>Nächste Levels</b><button id='allbtn' class='lnk'>alle Levels</button></div>
+  <div class='sideh'><b id='sidet'>Nächste Levels</b><button id='allbtn' class='lnk'>alle Levels</button></div>
   <div id='list'></div>
   <div id='detail' class='detail'></div>
   <div class='sidef'><span id='nfan'></span><button id='setbtn' class='lnk'>Einstellungen</button></div>
   <div id='settings' class='settings' hidden>
    <div class='lab'>Vergleichen mit</div>
-   <div class='grp seg' id='basis'><button data-v='mmt'>MMT-Sessions</button><button data-v='hist'>ganze Historie</button></div>
+   <div class='grp seg' id='basis'><button data-v='last'>letzte 100</button><button data-v='mmt'>MMT-Sessions</button><button data-v='hist'>ganze Historie</button></div>
    <label class='chk' id='kwrap'>die ähnlichsten <input type='range' id='o_k' min='20' max='300' step='10' value='60'> <b id='kv'>60</b></label>
    <label class='chk'><input type='checkbox' id='o_status'> nur Sessions mit gleichem Status</label>
    <label class='chk'><input type='checkbox' id='o_ghost' checked> Rest der Session blass zeigen</label>
@@ -510,6 +531,7 @@ select{max-width:min(380px,62vw)}
 .main{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:14px}
 @media(max-width:1100px){.main{grid-template-columns:minmax(0,1fr)}.chartbox{order:-1}}
 .side{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:8px}
+.wrapb{flex-wrap:wrap;margin:0 0 10px}.bil{margin:6px 0 4px}#list .lab{color:var(--mut);font-size:13px;margin:12px 0 2px}#list p.mut{font-size:13px;margin:4px 0}.bil .kv{display:flex;justify-content:space-between;padding:3px 0}
 .sideh{display:flex;justify-content:space-between;align-items:center;font-size:16px}
 .cd{display:block;width:100%;text-align:left;background:transparent;border:1px solid transparent;border-radius:12px;padding:12px 14px;min-height:0}
 .cd.sel{background:#1E232C;border-color:#323844}.cd:hover{background:#1b2028}
@@ -582,18 +604,17 @@ function statusText(s){if(!s[0])return'PROT nicht gebrochen';
  t+=s[1]?' · Akzeptanz':' · keine Akzeptanz';if(s[2])t+=' · bis '+LADN[s[2]];return t}
 function lastPath(i){const p=D.P[i];for(let j=p.length-1;j>=0;j--)if(p[j]!=null)return p[j];return null}
 
-const S={tf:5,view:null,form:null,all:false,day:null,M:120,basis:'mmt',status:false,stTouched:false,K:60,ghost:true,tr:false,sel:null,pinned:false,hover:null};
+const S={tf:5,view:null,form:null,all:false,day:null,M:120,basis:META.qbasis||'last',status:false,stTouched:false,K:60,ghost:true,tr:false,sel:null,pinned:false,hover:null};
 let C={};
 
 function compute(){
  const d=S.day,ch=D.charts[d],di=IDX[d],M=S.M,k0=Math.floor(M/5)-1,lv=ch.lv,w=lv.ivb_high-lv.ivb_low;
  const m1b=ch.m1&&ch.m1.slice(0,M).filter(Boolean).pop(),bar=ch.c[k0]||ch.c.slice(0,k0+1).filter(Boolean).pop();const price=m1b?m1b[3]:bar[3];
  const me=status(di,M),mePos=(price-lv.ivb_mid)/w*100;
- let an=[];
- for(let i=0;i<N;i++){if(D.days[i]>=d)continue;if(S.basis==='mmt'&&!D.mmt[i])continue;
-  if(D.P[i][k0]==null)continue;
-  if(S.status){const s=status(i,M);if(s[0]!==me[0]||s[1]!==me[1]||s[2]!==me[2])continue}
-  an.push(i)}
+ let an=[];const same=i=>{if(!S.status)return true;const s=status(i,M);return s[0]===me[0]&&s[1]===me[1]&&s[2]===me[2]};
+ if(S.basis==='last'){const q=[];for(let i=di-1;i>=0&&q.length<META.q_n;i--)if(D.P[i][k0]!=null)q.push(i);an=q.filter(same)} // wie ivb.selfcheck (QUOTE_N)
+ else for(let i=0;i<N;i++){if(D.days[i]>=d)continue;if(S.basis==='mmt'&&!D.mmt[i])continue;
+  if(D.P[i][k0]==null)continue;if(!same(i))continue;an.push(i)}
  const before=an.length;
  if(S.basis==='hist'&&an.length>S.K){an.sort((a,b)=>Math.abs(D.P[a][k0]-mePos)-Math.abs(D.P[b][k0]-mePos));an=an.slice(0,S.K)}
  // Korridor: die letzten FAN_N Sessions vor diesem Tag (alle Tage) – geprüft in „Validierung"
@@ -625,24 +646,34 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
  const r=c.L[S.sel],nm=D.style[S.sel][0];
  const tl=M>=390&&dom(c.d)>390,tpx=tl?tailPrice():null,nx=o+864e5,nxt=Date.now()<nx?`Nächste IVB ${clock(nx,0)}–${clock(nx,LV.ivb)} Uhr (in ${dur((nx-Date.now())/6e4)})`:`Nächste IVB läuft, fertig um ${clock(nx,LV.ivb)} Uhr`;
  if(tpx!=null)$('h1').textContent=`Jetzt ${fmt(tpx)} – ${tpx>hi?`${fmt((tpx-hi)/c.w,2)} IVB-Breiten über dem IVB-High`:tpx<lo?`${fmt((lo-tpx)/c.w,2)} IVB-Breiten unter dem IVB-Low`:`in der IVB, ${fmt((tpx-lo)/c.w*100)} % über dem Low`} der letzten Session.`;
- $('h2').textContent=tl?nxt+'.':M>=390?'Session beendet – Regler zurückziehen, um zu sehen, was vorher absehbar war.':
+ $('h2').textContent=tl?nxt+'.':M>=390?(isLive()?'Session beendet.':'Session beendet – Regler zurückziehen, um zu sehen, was vorher absehbar war.'):
   r.hit?`${nm} ist schon erreicht (${clock(o,r.t)}).`:isNaN(r.p)||r.n<5?`${nm}: zu wenige Vergleichsfälle für eine Quote.`:
   `${nm} bis Session-Ende: ${words(r.p)} – ${pct(r.p)}.`;
- const bn=S.basis==='mmt'?'MMT-Sessions':'Sessions der Historie';
+ const bn=S.basis==='mmt'?'MMT-Sessions':S.basis==='last'?'Sessions':'Sessions der Historie';
+ const qsrc=S.basis==='last'?(S.status?`aus ${n} der letzten ${META.q_n} Sessions mit gleichem Status`:`aus den letzten ${n} Sessions`):`aus ${n} vergleichbaren ${bn}`+(S.status?' mit gleichem Status':'');
  const src=c.ch.src||'berechnet',srcT=src.startsWith('MMT')?'Levels aus MMT':src.startsWith('fortgeschrieben')?'Levels '+src:'Levels berechnet (eigene Formel)';
- $('h3').innerHTML=`${dayLabel(c.d)}, ${clock(o,Math.min(M,389))} · ${statusText(c.me)} · ${srcT} · aus ${n} vergleichbaren ${bn}`+(S.status?' mit gleichem Status':'')+'.'+
+ $('h3').innerHTML=`${dayLabel(c.d)}, ${clock(o,Math.min(M,389))} · ${statusText(c.me)} · ${srcT} · Quoten ${qsrc}.`+
   (n<30?' <span style="color:#FFB74D">Unter 30 Fällen sind die Quoten grob.</span>':'');
  const rest=390-M;$('left').textContent=rest<=0?(tl?(Date.now()<nx?`nächste IVB in ${dur((nx-Date.now())/6e4)}`:'nächste IVB läuft'):'Session beendet'):`noch ${dur(rest)}`+(c.ch.live&&!c.ch.complete&&M>=liveMax(c.d)?' · live':'');
  $('progi').style.width=(M/390*100)+'%';
  $('mt').textContent=M>=390?'Session-Ende':clock(o,M)+' Uhr';syncTf();sessUI();
- $('nfan').textContent=`Quoten aus ${n} ${bn} · grauer Korridor aus den letzten ${c.fs.length} Sessions`;
+ $('nfan').textContent=`Quoten ${qsrc} · grauer Korridor aus den letzten ${c.fs.length} Sessions`;
  // Liste
  const all=Object.values(c.L);
  const open=all.filter(x=>!x.hit&&!isNaN(x.p)&&x.k!=='ivb_mid');
  const up=open.filter(x=>x.v>p).sort((a,b)=>a.v-b.v)[0],dn=open.filter(x=>x.v<p).sort((a,b)=>b.v-a.v)[0];
  C.cards=[up,dn].filter(Boolean).map(x=>x.k);if(!C.cards.includes(S.sel))C.cards.push(S.sel);
  const truth=x=>S.ghost&&!c.ch.live&&!x.hit&&x.t!==undefined&&M<390?(x.later?`erreicht ${clock(o,x.t)}`:'nicht erreicht'):'';
- if(!S.all){$('list').innerHTML=C.cards.map(k=>c.L[k]).sort((a,b)=>b.v-a.v).map(x=>{const st=D.style[x.k],ci=x.ci||[NaN,NaN];
+ const done=M>=390&&!S.all;$('sidet').textContent=done?'Session-Bilanz':'Nächste Levels';
+ if(done){ // nach Session-Ende: was ist passiert, statt Quoten für eine beendete Session
+  const hits=all.filter(x=>x.hit&&x.k!=='ivb_mid').sort((a,b)=>a.t-b.t),miss=all.filter(x=>!x.hit&&x.k!=='ivb_mid'&&!x.k.startsWith('pd_')).sort((a,b)=>b.v-a.v);
+  let h=`<div class='bil'><div class='kv'><span>Szenario</span><b>${D.scenarios[c.ch.scen]||'–'}</b></div>`;
+  h+=`<div class='kv'><span>Spanne</span><b>${fmt(Math.min(...c.ch.c.filter(Boolean).map(b=>b[2])))} – ${fmt(Math.max(...c.ch.c.filter(Boolean).map(b=>b[1])))}</b></div></div>`;
+  h+=`<div class='lab'>Erreicht (${hits.length})</div>`+(hits.length?hits.map(x=>`<button class='rowl${x.k===S.sel?' sel':''}' data-k='${x.k}'><span class='dot' style='background:${D.style[x.k][1]}'></span><span>${D.style[x.k][0]} <em>${fmt(x.v)}</em></span><em></em><b>${clock(o,x.t)}</b></button>`).join(''):`<p class='mut'>kein Level außerhalb der IVB</p>`);
+  h+=`<div class='lab'>Nicht erreicht</div><p class='mut'>${miss.map(x=>D.style[x.k][0]).join(' · ')||'–'}</p>`;
+  if(tl)h+=`<p class='mut'>${nxt}. Danach stehen hier wieder die Quoten der neuen Session.</p>`;
+  $('list').innerHTML=h}
+ else if(!S.all){$('list').innerHTML=C.cards.map(k=>c.L[k]).sort((a,b)=>b.v-a.v).map(x=>{const st=D.style[x.k],ci=x.ci||[NaN,NaN];
    return `<button class='cd${x.k===S.sel?' sel':''}' data-k='${x.k}'><div class='r1'><span class='nm'>${st[0]}</span><span class='px'>${fmt(x.v)}</span><span class='big'>${x.hit?'✓':isNaN(x.p)?'–':pct(x.p)}</span></div>`+
    `<div class='r2'>${x.hit?`<span class='chip hit'>erreicht ${clock(o,x.t)}</span>`:`<span class='chip'>offen</span>`}<span>${x.dist>=0?'+':''}${fmt(x.dist*100,2)} %</span><span class='mut'>${x.hit?'':'erreichen es'}</span></div>`+
    (isNaN(x.p)?'':`<div class='trk'><i style='left:${ci[0]*100}%;width:${(ci[1]-ci[0])*100}%'></i><b style='left:${x.p*100}%'></b></div>`)+`</button>`}).join('')}
@@ -659,7 +690,7 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
   dt+=`<p class='mut'>95-%-Bereich ${fmt(r.ci[0]*100)}–${fmt(r.ci[1]*100)} % · ${r.nk} von ${r.n} Sessions</p>`;
   const t=truth(r);if(t)dt+=`<p class='mut'>An diesem Tag tatsächlich: ${t}.</p>`}
  else dt=`<p class='mut'>Keine passenden Vergleichsfälle.</p>`;
- $('detail').innerHTML=dt;
+ $('detail').innerHTML=done?'':dt;
  draw()}
 
 // ---------------------------------------------------------------- Chart: TradingView Lightweight Charts
@@ -813,7 +844,8 @@ chart.subscribeClick(p=>{if(!p||!p.point||p.time==null)return;const t=p.time*100
   const M=Math.max(15,Math.min(liveMax(d),m+S.tf));if(d!==S.day){S.M=M;setDay(d)}S.M=M;mi.value=M;render();return}});
 document.querySelectorAll('#basis button').forEach(b=>b.onclick=()=>{S.basis=b.dataset.v;if(!S.stTouched){S.status=S.basis==='hist';$('o_status').checked=S.status}syncCtl();render()});
 function syncCtl(){document.querySelectorAll('#basis button').forEach(b=>b.classList.toggle('on',b.dataset.v===S.basis));$('kwrap').style.display=S.basis==='hist'?'flex':'none';
- document.querySelector("#basis [data-v=mmt]").textContent=`MMT-Sessions (${D.mmt.reduce((a,b)=>a+b,0)})`;
+ document.querySelector("#basis [data-v=last]").textContent=`letzte ${META.q_n}`+(META.qbasis==='last'?' ✓':'');
+ document.querySelector("#basis [data-v=mmt]").textContent=`MMT-Sessions (${D.mmt.reduce((a,b)=>a+b,0)})`+(META.qbasis==='mmt'?' ✓':'');
  document.querySelector("#basis [data-v=hist]").textContent=`ganze Historie (${N})`}
 $('o_status').onchange=e=>{S.status=e.target.checked;S.stTouched=true;render()};
 $('o_k').oninput=e=>{S.K=+e.target.value;$('kv').textContent=S.K;render()};
@@ -835,6 +867,8 @@ $('list').onclick=e=>{const b=e.target.closest('.cd,.rowl');if(!b)return;S.sel=b
 addEventListener('keydown',e=>{if(location.hash&&location.hash!=='#chart')return;const tg=e.target.tagName;if(tg==='SELECT'||(tg==='INPUT'&&e.target.type!=='range'))return;
  const st=e.shiftKey?5:1;if(e.key==='ArrowRight'){setM(S.M+st);e.preventDefault()}if(e.key==='ArrowLeft'){setM(S.M-st);e.preventDefault()}});
 addEventListener('resize',()=>requestAnimationFrame(draw));
+document.querySelectorAll('#sfilt button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#sfilt button').forEach(x=>x.classList.toggle('on',x===b));
+ document.querySelectorAll('#s-sessions tr.go').forEach(tr=>tr.style.display=!b.dataset.v||tr.dataset.sc===b.dataset.v?'':'none')});
 document.querySelectorAll('tr.go').forEach(tr=>tr.onclick=()=>{if(D.charts[tr.dataset.day]){S.tr=true;$('o_tr').checked=true;location.hash='chart';setDay(tr.dataset.day)}});
 // ---------------------------------------------------------------- Live: laufende Session direkt von Binance
 const LV=META.live,TL=['ivb_mid','prot_up','prot_dn','ext_avg_up','ext_avg_dn','std1_up','std1_dn','std2_up','std2_dn','std3_up','std3_dn','pd_ivb_high','pd_ivb_mid','pd_ivb_low'];

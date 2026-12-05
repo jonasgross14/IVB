@@ -3,8 +3,9 @@
 * Korridor: Für jede Session und mehrere Uhrzeiten werden die Quantile 10/25/75/90 % aus den
   `FAN_N` Sessions davor gebildet (Bewegung ab jetzt in IVB-Breiten). Gemessen wird, wie oft der
   tatsächliche Verlauf im dunklen (Soll 50 %) bzw. hellen Band (Soll 80 %) lag.
-* Level-Quoten: Für jede MMT-Session, Uhrzeit und noch nicht erreichte Level wird die Quote aus den
-  früheren MMT-Sessions gebildet (wie „Nächste Levels"); verglichen wird mit dem, was danach passierte.
+* Level-Quoten: Für jede MMT-Session, Uhrzeit und noch nicht erreichte Level wird die Quote gebildet
+  wie in „Nächste Levels" – aus den letzten `QUOTE_N` Sessions oder nur aus früheren MMT-Sessions –
+  und mit dem verglichen, was danach passierte. Die bessere Quelle wird Standard auf der Seite.
 """
 from __future__ import annotations
 
@@ -13,6 +14,8 @@ import pandas as pd
 
 FAN_N = 100                       # Korridor: so viele Sessions davor (alle Tage)
 SNAP = (30, 60, 120, 180, 240, 300)  # Uhrzeiten = Minuten nach Session-Start
+QUOTE_N = 100                     # Quoten: so viele Sessions davor (alle Tage)
+MMT_MIN = 30                      # erst ab so vielen MMT-Sessions darf „nur MMT" Standard werden
 MIN_N = 5                         # ab so vielen Vergleichsfällen zeigt die Seite eine Quote
 LEVEL_KEYS_SKIP = ("acc_up", "acc_dn")
 
@@ -52,8 +55,11 @@ def fan_coverage(path: list[list], test: list[int], n_prev: int = FAN_N) -> dict
     return {"dunkel": h50 / tot * 100 if tot else np.nan, "hell": h80 / tot * 100 if tot else np.nan, "n": tot}
 
 
-def level_forecasts(T: dict, path: list[list], ismmt: list[int]) -> pd.DataFrame:
-    """Alle Quoten, die die Seite an den MMT-Tagen zu den Uhrzeiten SNAP gezeigt hätte, mit Ergebnis."""
+def level_forecasts(T: dict, path: list[list], ismmt: list[int], basis: str = "last") -> pd.DataFrame:
+    """Alle Quoten, die die Seite an den MMT-Tagen zu den Uhrzeiten SNAP gezeigt hätte, mit Ergebnis.
+
+    basis = "last": die letzten QUOTE_N Sessions davor (alle Tage), "mmt": nur frühere MMT-Sessions.
+    """
     A = _arr(path)
     keys = [k for k in T if k not in LEVEL_KEYS_SKIP]
     Tn = {k: np.array(v) for k, v in T.items()}
@@ -64,7 +70,10 @@ def level_forecasts(T: dict, path: list[list], ismmt: list[int]) -> pd.DataFrame
             k0 = M // 5 - 1
             if np.isnan(A[i, k0]):
                 continue
-            an = [x for x in mm[:pos] if not np.isnan(A[x, k0])]
+            if basis == "mmt":
+                an = [x for x in mm[:pos] if not np.isnan(A[x, k0])]
+            else:
+                an = [x for x in range(i - 1, -1, -1) if not np.isnan(A[x, k0])][:QUOTE_N]
             for k in keys:
                 t = Tn[k][i]
                 if 0 <= t < M:          # schon erreicht
@@ -120,3 +129,14 @@ def carry_vs_formula(levels: pd.DataFrame, ref: dict) -> pd.DataFrame:
             rows.append({"tag": d, "faktor": k, "formel": abs(own[k] - v),
                          "fort": abs(prev[k][0] - v) if k in prev else np.nan})
     return pd.DataFrame(rows)
+
+
+def compare_bases(f_last: pd.DataFrame, f_mmt: pd.DataFrame, n_mmt: int) -> dict:
+    """Brier-Score beider Quellen auf denselben Quoten und die Empfehlung für den Standard."""
+    key = ["tag", "M", "level"]
+    if f_last.empty or f_mmt.empty:
+        return {"n": 0, "last": np.nan, "mmt": np.nan, "best": "last"}
+    m = f_last.merge(f_mmt, on=key, suffixes=("_l", "_m"))
+    bl = float(((m["p_l"] - m["eingetreten_l"]) ** 2).mean())
+    bm = float(((m["p_m"] - m["eingetreten_m"]) ** 2).mean())
+    return {"n": len(m), "last": bl, "mmt": bm, "best": "mmt" if n_mmt >= MMT_MIN and bm < bl else "last"}
