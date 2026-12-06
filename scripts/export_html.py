@@ -298,6 +298,11 @@ def main(out: Path, site: bool = False) -> None:
         for f in (out / "c1").glob("*.json"):
             if f.stem not in m1:
                 f.unlink()
+        # Kennung dieses Builds: offene Seiten vergleichen sie und laden nach einem Update selbst neu
+        import hashlib
+        build = hashlib.sha1(page.encode()).hexdigest()[:12]
+        page = page.replace("__BUILD__", build, 1)
+        (out / "version.json").write_text(json.dumps({"v": build}))
         out = out / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
@@ -1227,6 +1232,10 @@ function mmtForm(){const ch=D.charts[S.day],box=$('mmtbox');if(!ch){box.innerHTM
  $('mmtdel').onclick=async()=>{if(!confirm('MMT-Werte für '+dayLabel(day)+' löschen?'))return;try{localStorage.removeItem('mmt:'+day)}catch(e){}
   try{const r=await call('DELETE',null,'?day='+day);if(r.status===200)delete REM[day]}catch(e){}after()}}
 
+// Neue Version veröffentlicht (z. B. nach eingetragenen MMT-Werten)? Dann neu laden – nicht während einer Eingabe.
+const BUILD='__BUILD__';
+async function checkVersion(){if(INLINE||BUILD.startsWith('__'))return;const a=document.activeElement;if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'))return;
+ try{const r=await fetch('version.json',{cache:'no-store'});if(!r.ok)return;const v=(await r.json()).v;if(v&&v!==BUILD)location.reload()}catch(e){}}
 function merge(p){const n0=D.days.length;D.days.push(...p.days);D.mmt.push(...p.mmt);D.W.push(...p.W);D.scen.push(...p.scen);D.P.push(...p.P);
  for(const k in p.T){(D.T[k]=D.T[k]||[]).push(...p.T[k])}for(const k in p.R){(D.R[k]=D.R[k]||[]).push(...p.R[k])}}
 async function init(){
@@ -1234,7 +1243,7 @@ async function init(){
  catch(e){$('h1').textContent='Daten konnten nicht geladen werden ('+e.message+').';return}
  histN=D.days.length;reindex();fillDays();S.day=CH[CH.length-1];S.M=390;syncCtl();setDay(S.day);show(location.hash.slice(1));
  if(!INLINE){await loadRem();await refresh(true);mmtForm();const ld=CH.filter(d=>D.charts[d].live);if(ld.length&&S.day!==ld[ld.length-1]){S.M=390;setDay(ld[ld.length-1]);S.M=liveMax(S.day);mi.value=S.M;render()}
-  connectWS();liveTimer=setInterval(()=>{if(!document.hidden)refresh(true)},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true)})}}
+  connectWS();liveTimer=setInterval(()=>{if(!document.hidden){refresh(true);checkVersion()}},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){refresh(true);checkVersion()}})}}
 dstNote();init();
 </script></body></html>"""
 
