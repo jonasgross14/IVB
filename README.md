@@ -24,9 +24,9 @@ ansehen mit `python -m http.server -d site`. Tests: `pip install -r requirements
 
 | Reiter | Inhalt |
 |---|---|
-| **Chart** | Live-Kerzen (1m/5m/15m/1h) mit allen Levels jeder Session, IVB-Zone und grauem Korridor (wohin sich die letzten 100 Sessions ab dieser Uhrzeit bewegt haben). Rechts die zwei nächsten Levels mit Quote bis Session-Ende und „Was passiert jetzt?“ (Quoten zur aktuellen Lage: Rückkehr in die IVB, Gegenseite, Close-Lage). Nach Session-Ende die Session-Bilanz und die Nacht bis zur nächsten Session: grauer Korridor bis zur Eröffnung, erwartete Breite der nächsten IVB, Quote für die Berührung der Vortags-IVB. IVB-Zone antippen → Rückblick mit Regler, ohne Blick in die Zukunft. Unten: MMT-Werte eintragen. |
+| **Chart** | Live-Kerzen (1m/5m/15m/1h) mit allen Levels jeder Session, IVB-Zone und grauem Korridor (wohin sich die 100 Sessions mit ähnlichster IVB-Breite ab dieser Uhrzeit bewegt haben). An jeder ersten Berührung ein Zeichen: ✓ gehalten, ✗ gebrochen, grau = noch offen. Nach Session-Ende läuft die IVB als PD IVB bis zur nächsten Session weiter. Rechts die zwei nächsten Levels mit Quote bis Session-Ende und „Was passiert jetzt?“ (Quoten zur aktuellen Lage: Rückkehr in die IVB, Gegenseite, Close-Lage). Nach Session-Ende die Session-Bilanz und die Nacht bis zur nächsten Session: grauer Korridor bis zur Eröffnung, erwartete Breite der nächsten IVB, Quote für die Berührung der Vortags-IVB. IVB-Zone antippen → Rückblick mit Regler, ohne Blick in die Zukunft. Unten: MMT-Werte eintragen. |
 | **Wahrscheinlichkeiten** | Ganze Historie (IVB ist exakt wie MMT): Was passiert, wenn der Preis die IVB verlässt (Rückkehr, Gegenseite, Close-Lage – je nach Tiefe des Ausbruchs, filterbar nach Zeitraum und Ausbruchszeit)? Wie weit läuft er (Kurve und „nach x Breiten auch y“)? Wo dreht er (Umkehrquote am Level gegen daneben)? `ivb/probability.py` |
-| **Statistik** | Nur MMT-Sessions: „Was ist schon belastbar?“, Szenarien A–G, Verhalten an jedem Level, Levels gegen Zufall. |
+| **Statistik** | Nur MMT-Sessions: „Was ist schon belastbar?“, Szenarien A–G, Verhalten an jedem Level, „Halten die Levels?“ (✓/✗ gegen die Stellen daneben). |
 | **Sessions** | Alle Sessions im Chart, Filter nach Szenario. |
 | **Validierung** | Eigene Levels gegen MMT, Selbstkontrolle von Korridor und Quoten (jede Nacht ohne Blick in die Zukunft nachgerechnet). |
 
@@ -37,12 +37,22 @@ ansehen mit `python -m http.server -d site`. Tests: `pip install -r requirements
 * **Statistik:** nur Sessions mit eingetragenen MMT-Werten.
 * **Wahrscheinlichkeiten:** ganze Historie, weil sie nur auf IVB und Kursverlauf beruhen (IVB stimmt mit MMT
   exakt überein). Der Abschnitt „Wo dreht der Preis?“ nutzt für PROT/EXT/STD die eigene Formel.
-* **Quoten in „Nächste Levels“:** aus den letzten 100 Sessions. Auf den MMT-Tagen geprüft, treffen sie
-  besser als Quoten nur aus MMT-Sessions (Brier 0,070 statt 0,079, pauschal 0,080). Standard wird jede Nacht
+* **Vergleichssessions:** aus den letzten 300 Sessions die 100 mit der ähnlichsten relativen IVB-Breite (Breite /
+  Median der 20 Sessions davor). Schmale IVB laufen in Breiten gerechnet viel weiter als breite (Gegenseite 76 % statt
+  53 %, 2 Breiten 58 % statt 28 %). Geprüft auf dem letzten Jahr: Quoten Brier 0,0797 statt 0,0813, Korridor
+  Pinball 0,402 statt 0,413 bei unveränderter Trefferquote (Reiter Validierung).
+* **Quoten in „Nächste Levels“:** aus diesen Vergleichssessions (Levels der Vergleichssessions: MMT, fortgeschrieben
+  oder eigene Formel – für die Erreichbarkeit zählt der Abstand in Breiten). Standard wird jede Nacht
   automatisch die Quelle, die in der Selbstkontrolle besser trifft – „nur MMT“ frühestens ab 30 MMT-Sessions.
   Umschaltbar im Chart unter „Einstellungen“.
-* **Grauer Korridor:** aus den letzten 100 Sessions; nachts aus den letzten 100 Nächten in Prozent vom Preis
-  (an die Schwankung der letzten 20 Nächte angepasst, wenn das in der Prüfung besser trifft).
+* **Grauer Korridor:** aus denselben Vergleichssessions; nachts aus den letzten 100 Nächten vor einem Tag derselben Art
+  (Werktag bzw. Wochenende) in Prozent vom Preis (an die Schwankung der letzten 20 Nächte angepasst, wenn das in
+  der Prüfung besser trifft).
+* **✓ / ✗ an den Levels:** erste Berührung nach IVB-Ende; gehalten, wenn der Preis danach 0,5 IVB-Breiten vom Level
+  zurückläuft, bevor er 0,5 Breiten jenseits war, sonst gebrochen. Ausgewertet gegen dieselbe Messung an Level
+  ± 0,25 / 0,5 Breiten – an den MMT-Tagen unter „Statistik“, über die ganze Historie (eigene Formel) unter
+  „Wahrscheinlichkeiten“. Bisher hält kein Level der eigenen Formel häufiger als die Stellen daneben; für die
+  MMT-Levels entscheidet das erst eine größere Zahl eingetragener Tage.
 * **„Was passiert jetzt?“:** ganze Historie (IVB exakt wie MMT), je Lage, Tiefe und Tageszeit.
 * **Levels:** an MMT-Tagen die MMT-Werte; in den 3 Tagen danach die fortgeschriebenen MMT-Faktoren × eigene
   IVB-Breite (genauer als die eigene Formel, zählen nicht als MMT-Sessions); sonst die eigene Formel.
@@ -112,6 +122,7 @@ ivb/
   scenarios.py           Minuten-Matrizen, Ereignisse, Szenarien
   stats.py, patterns.py  Statistik, Muster gegen Zufall
   probability.py         Ausbruch, Rückkehr, Reichweite, Wendepunkte (Wahrscheinlichkeiten), Quoten zur aktuellen Lage
+  reaction.py            ✓ gehalten / ✗ gebrochen an jedem Level, Vergleich mit den Stellen daneben
   overnight.py           Nacht bis zur nächsten Session: Korridor, nächste IVB, Vortags-IVB
   validation.py          MMT-Werte laden, einsetzen, fortschreiben
   selfcheck.py           Selbstkontrolle von Korridor und Quoten

@@ -3,6 +3,9 @@
 * Korridor: Für jede Session und mehrere Uhrzeiten werden die Quantile 10/25/75/90 % aus den
   `FAN_N` Sessions davor gebildet (Bewegung ab jetzt in IVB-Breiten). Gemessen wird, wie oft der
   tatsächliche Verlauf im dunklen (Soll 50 %) bzw. hellen Band (Soll 80 %) lag.
+* Vergleichssessions: aus den letzten ``SIM_WIN`` Sessions die ``QUOTE_N`` bzw. ``FAN_N`` mit der ähnlichsten
+  relativen IVB-Breite (Breite / Median der ``WIDTH_N`` Sessions davor, verglichen auf log-Skala). Schmale
+  IVB laufen in Breiten gerechnet deutlich weiter als breite.
 * Level-Quoten: Für jede MMT-Session, Uhrzeit und noch nicht erreichte Level wird die Quote gebildet
   wie in „Nächste Levels" – aus den letzten `QUOTE_N` Sessions oder nur aus früheren MMT-Sessions –
   und mit dem verglichen, was danach passierte. Die bessere Quelle wird Standard auf der Seite.
@@ -13,6 +16,8 @@ import numpy as np
 import pandas as pd
 
 FAN_N = 100                       # Korridor: so viele Sessions davor (alle Tage)
+SIM_WIN = 300                     # Vergleichssessions: aus so vielen jüngsten Sessions …
+WIDTH_N = 20                      # … die mit der ähnlichsten IVB-Breite (relativ zum Median dieser Sessions davor)
 SNAP = (30, 60, 120, 180, 240, 300)  # Uhrzeiten = Minuten nach Session-Start
 QUOTE_N = 100                     # Quoten: so viele Sessions davor (alle Tage)
 MMT_MIN = 30                      # erst ab so vielen MMT-Sessions darf „nur MMT" Standard werden
@@ -29,15 +34,38 @@ def _arr(path: list[list]) -> np.ndarray:
     return A
 
 
-def fan_coverage(path: list[list], test: list[int], n_prev: int = FAN_N) -> dict:
+def rel_width(W) -> np.ndarray:
+    """log(Breite / Median der WIDTH_N Breiten davor); 0 solange es zu wenige Sessions davor gibt."""
+    W = np.asarray(W, float)
+    out = np.zeros(len(W))
+    for i in range(WIDTH_N, len(W)):
+        m = np.median(W[i - WIDTH_N:i])
+        if W[i] > 0 and m > 0:
+            out[i] = np.log(W[i] / m)
+    return out
+
+
+def near(cand: list[int], i: int, lr: np.ndarray | None, k: int) -> list[int]:
+    """Aus den Kandidaten (jüngste zuerst) die k mit der ähnlichsten relativen IVB-Breite; ohne ``lr`` die k jüngsten."""
+    if lr is None:
+        return cand[:k]
+    c = np.asarray(cand, int)
+    return c[np.argsort(np.abs(lr[c] - lr[i]), kind="stable")[:k]].tolist() if len(c) else []
+
+
+def fan_coverage(path: list[list], test: list[int], n_prev: int = FAN_N, lr: np.ndarray | None = None) -> dict:
+    """Trefferquote der Bänder und Pinball-Verlust (kleiner = besser); ``lr`` = relative Breiten für die Auswahl."""
     A = _arr(path)
+    qs = np.array([.1, .25, .75, .9])
+    pin = []
     h50 = h80 = tot = 0
     for i in test:
         for M in SNAP:
             k0 = M // 5 - 1
             if np.isnan(A[i, k0]):
                 continue
-            prev = [x for x in range(i - 1, -1, -1) if not np.isnan(A[x, k0])][:n_prev]
+            cand = [x for x in range(i - 1, -1, -1) if not np.isnan(A[x, k0])][:SIM_WIN if lr is not None else n_prev]
+            prev = near(cand, i, lr, n_prev)
             if len(prev) < 3:
                 continue
             for j in range(k0 + 1, 78):
@@ -48,32 +76,40 @@ def fan_coverage(path: list[list], test: list[int], n_prev: int = FAN_N) -> dict
                 if len(v) < 3:
                     continue
                 x = A[i, j] - A[i, k0]
-                q10, q25, q75, q90 = np.quantile(v, [.1, .25, .75, .9])
+                q = np.quantile(v, qs)
+                q10, q25, q75, q90 = q
                 h50 += q25 <= x <= q75
                 h80 += q10 <= x <= q90
+                pin.append(np.mean(np.maximum(qs * (x - q), (qs - 1) * (x - q))))
                 tot += 1
-    return {"dunkel": h50 / tot * 100 if tot else np.nan, "hell": h80 / tot * 100 if tot else np.nan, "n": tot}
+    return {"dunkel": h50 / tot * 100 if tot else np.nan, "hell": h80 / tot * 100 if tot else np.nan, "n": tot,
+            "pinball": float(np.mean(pin)) if pin else np.nan}
 
 
-def level_forecasts(T: dict, path: list[list], ismmt: list[int], basis: str = "last") -> pd.DataFrame:
-    """Alle Quoten, die die Seite an den MMT-Tagen zu den Uhrzeiten SNAP gezeigt hätte, mit Ergebnis.
+def level_forecasts(T: dict, path: list[list], ismmt: list[int], basis: str = "last", lr: np.ndarray | None = None,
+                    tage: list[int] | None = None) -> pd.DataFrame:
+    """Alle Quoten, die die Seite an den MMT-Tagen (oder ``tage``) zu den Uhrzeiten SNAP gezeigt hätte, mit Ergebnis.
 
-    basis = "last": die letzten QUOTE_N Sessions davor (alle Tage), "mmt": nur frühere MMT-Sessions.
+    basis = "last": QUOTE_N Sessions davor (alle Tage; mit ``lr`` die ähnlichsten der letzten SIM_WIN, sonst die
+    jüngsten), "mmt": nur frühere MMT-Sessions (mit ``lr`` ab mehr als QUOTE_N die ähnlichsten QUOTE_N).
     """
     A = _arr(path)
     keys = [k for k in T if k not in LEVEL_KEYS_SKIP]
     Tn = {k: np.array(v) for k, v in T.items()}
     mm = [i for i, f in enumerate(ismmt) if f]
     rows = []
-    for pos, i in enumerate(mm):
+    for i in (mm if tage is None else tage):
+        pos = int(np.searchsorted(mm, i))
         for M in SNAP:
             k0 = M // 5 - 1
             if np.isnan(A[i, k0]):
                 continue
             if basis == "mmt":
-                an = [x for x in mm[:pos] if not np.isnan(A[x, k0])]
+                an = [x for x in mm[:pos][::-1] if not np.isnan(A[x, k0])]
+                an = near(an, i, lr, QUOTE_N) if len(an) > QUOTE_N else an
             else:
-                an = [x for x in range(i - 1, -1, -1) if not np.isnan(A[x, k0])][:QUOTE_N]
+                an = [x for x in range(i - 1, -1, -1) if not np.isnan(A[x, k0])][:SIM_WIN if lr is not None else QUOTE_N]
+                an = near(an, i, lr, QUOTE_N)
             for k in keys:
                 t = Tn[k][i]
                 if 0 <= t < M:          # schon erreicht

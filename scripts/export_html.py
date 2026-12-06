@@ -26,7 +26,6 @@ from ivb import data as D  # noqa: E402
 from ivb.style import LEVEL_STYLE  # noqa: E402
 from ivb.config import LevelParams, ScenarioParams, SessionParams, data_dir, load_config  # noqa: E402
 from ivb.levels import compute_levels  # noqa: E402
-from ivb.patterns import level_vs_random  # noqa: E402
 from ivb.scenarios import SCENARIOS, TOUCH_LEVELS, build_matrices, session_events  # noqa: E402
 from ivb.sessions import build_sessions, session_bounds, session_open_utc  # noqa: E402
 from ivb.stats import level_reactions, wilson  # noqa: E402
@@ -34,6 +33,7 @@ from ivb.validation import CARRY_DAYS, apply_mmt, compare, load_reference, mmt_f
 from ivb import selfcheck as SC  # noqa: E402
 from ivb import probability as PB  # noqa: E402
 from ivb import overnight as ON  # noqa: E402
+from ivb import reaction as RX  # noqa: E402
 
 WT = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 LKEYS = ["std3_up", "std2_up", "std1_up", "ext_avg_up", "prot_up", "ivb_high", "ivb_mid", "ivb_low",
@@ -106,6 +106,8 @@ def main(out: Path, site: bool = False) -> None:
     c5 = pd.DataFrame(mx.rows(pool).close).ffill(axis=1).to_numpy()[:, 4::5]
     rel = np.round((c5 - mid[:, None]) / w[:, None] * 100)
     path = [[None if not np.isfinite(x) else int(x) for x in r] for r in rel]
+    wd = P["ivb_width"].to_numpy(float)
+    lrw = SC.rel_width(np.round(wd, 1))   # relative IVB-Breite (wie im Browser aus den gerundeten Breiten)
     T = {}
     for c in TCOLS:
         T[c] = ev.loc[pool, f"t_{c}"].astype(int).tolist()
@@ -133,8 +135,10 @@ def main(out: Path, site: bool = False) -> None:
         row = lv.loc[d]
         m1[f"{d:%Y-%m-%d}"] = [None if not np.isfinite(h[m]) else [round(float(o[m]), 1), round(float(h[m]), 1),
                                 round(float(l[m]), 1), round(float(c[m]), 1)] for m in range(len(c))]
+        rx = RX.session_reactions(h, l, c, {k: row.get(k) for k in ("ivb_high", "ivb_low", *RX.KEYS)}, sp.ivb_minutes)
         charts[f"{d:%Y-%m-%d}"] = {
             "o": int(row["open_utc"].timestamp() * 1000), "src": row["level_src"], "scen": ev.at[d, "scenario"],
+            "rx": {k: list(v) for k, v in rx.items() if v[0] >= 0},
             "lv": {k: (None if pd.isna(row.get(k)) else round(float(row[k]), 1)) for k in LKEYS},
             "c": bars}
 
@@ -146,6 +150,7 @@ def main(out: Path, site: bool = False) -> None:
     for m in sorted(set(months)):
         ix = np.flatnonzero(months == m)
         POOL[m] = {"days": [f"{pool[i]:%Y-%m-%d}" for i in ix], "mmt": [int(pool[i] in basis) for i in ix],
+                   "W": [round(float(wd[i]), 1) for i in ix],
                    "scen": [ev.at[pool[i], "scenario"] for i in ix], "P": [path[i] for i in ix],
                    "T": {k: [v[i] for i in ix] for k, v in T.items()}, "R": {k: [v[i] for i in ix] for k, v in R.items()}}
 
@@ -155,7 +160,7 @@ def main(out: Path, site: bool = False) -> None:
     last = sess.index[-1]
     LIVE = {"tz": "ny" if tz_ == "America/New_York" else "utc" if tz_ == "UTC" else tz_, "open_min": open_min, "len": length, "ivb": sp.ivb_minutes, "acc": [sc.accept_bars, sc.accept_tf_minutes],
             "reentry": sc.reentry, "lookback": lp.lookback, "prot": lp.prot_factor, "zero": bool(lp.ext_include_zero),
-            "ddof": lp.ext_ddof, "pooled": lp.ext_pool == "pooled", "unit": lp.ext_unit,
+            "ddof": lp.ext_ddof, "rev": RX.REV, "pooled": lp.ext_pool == "pooled", "unit": lp.ext_unit,
             "ext": [[f"{d:%Y-%m-%d}", round(float(u), 7), round(float(v), 7)]
                     for d, u, v in zip(cs.index[-40:], cs["ext_up_w"].iloc[-40:], cs["ext_dn_w"].iloc[-40:])],
             "last": [f"{last:%Y-%m-%d}", float(sess.at[last, "ivb_high"]), float(sess.at[last, "ivb_low"]),
@@ -170,7 +175,7 @@ def main(out: Path, site: bool = False) -> None:
             charts[k]["m1"] = v
     # Selbstkontrolle der Quoten: beide Quellen, die bessere wird Standard auf der Seite
     ismmt = [int(d in basis) for d in pool]
-    f_last, f_mmt = SC.level_forecasts(T, path, ismmt, "last"), SC.level_forecasts(T, path, ismmt, "mmt")
+    f_last, f_mmt = SC.level_forecasts(T, path, ismmt, "last", lrw), SC.level_forecasts(T, path, ismmt, "mmt", lrw)
     qcmp = SC.compare_bases(f_last, f_mmt, sum(ismmt))
     # Nacht bis zur nächsten Session (Korridor, Vorschau) – mit oder ohne Normierung, je nachdem was besser traf
     NI = ON.nights(df, cs, length, sp.ivb_minutes, lambda d: session_open_utc(d, sp))
@@ -181,7 +186,7 @@ def main(out: Path, site: bool = False) -> None:
                         sp.ivb_minutes)
     lt = PB.live_table(LS)
     META = {"charts": charts, "months": sorted(POOL), "live": LIVE, "lazy1": site, "fan_n": SC.FAN_N,
-            "q_n": SC.QUOTE_N, "qbasis": qcmp["best"], "night": night, "lt": lt, "lt_from": f"{pool[0]:%m/%Y}",
+            "q_n": SC.QUOTE_N, "sim_win": SC.SIM_WIN, "wn": SC.WIDTH_N, "qbasis": qcmp["best"], "night": night, "lt": lt, "lt_from": f"{pool[0]:%m/%Y}",
             "style": {k: [v[0], v[1], v[2]] for k, v in LEVEL_STYLE.items()}, "scenarios": SCENARIOS}
 
     sec = {"chart": CHART_HTML}
@@ -194,13 +199,13 @@ def main(out: Path, site: bool = False) -> None:
     cnt = E["scenario"].value_counts().reindex(list(SCENARIOS)).fillna(0).astype(int)
     scen_bars = hbars([(SCENARIOS[k], v / n_b, f"{v / n_b * 100:.0f} % · n={v} · {ci(v, n_b)}") for k, v in cnt.items()])
     lr = level_reactions(E)
-    lvr = level_vs_random(mx, lv, basis)
+    lvr = RX.summary(RX.table(mx, lv, basis, sp.ivb_minutes))
     finds = []
-    lvr["Urteil"] = [("zu wenige Fälle" if n < MIN_TRADES else "hält besser als Zufall" if z >= 2 else
-                      "bricht eher als Zufall" if z <= -2 else "kein Unterschied")
-                     for n, z in zip(lvr["Berührungen"], lvr["z"].fillna(0))]
-    for _, r in lvr[lvr["Urteil"].str.contains("als Zufall")].iterrows():
-        finds.append(f"{r['Level']}: {r['Urteil']} (z = {r['z']:+.1f}, n = {r['Berührungen']:.0f})".replace(".", ","))
+    lvr["Urteil"] = [("zu wenige Fälle" if n < MIN_TRADES else "hält häufiger als daneben" if z >= 2 else
+                      "bricht häufiger als daneben" if z <= -2 else "kein Unterschied")
+                     for n, z in zip(lvr["entschieden"], lvr["z"].fillna(0))]
+    for _, r in lvr[lvr["Urteil"].str.contains("als daneben")].iterrows():
+        finds.append(f"{r['Level']}: {r['Urteil']} (z = {r['z']:+.1f}, n = {r['entschieden']:.0f})".replace(".", ","))
     fazit = ("<ul class='tight'>" + "".join(f"<li>{esc(f)}</li>" for f in finds) + "</ul>") if finds else (
         f"<p>Noch nichts belastbar: Bei {n_b} Sessions verhält sich kein Level nachweisbar anders als Zufall. "
         "Das ist bei so wenigen Fällen zu erwarten – mit jeder eingetragenen Session wird die Aussage schärfer.</p>")
@@ -214,9 +219,9 @@ def main(out: Path, site: bool = False) -> None:
 <div class='card'><h3>Verhalten bei Berührung</h3>
 {table(lr, {'Berührt n': '{:.0f}', 'Berührt %': '{:.0f}', 'Weiter zum nächsten %': '{:.0f}', 'Zurück in IVB %': '{:.0f}', 'Median Minute': '{:.0f}'})}
 <p class='note'>„Weiter“ und „Zurück in IVB“ beziehen sich auf die Sessions, die das Level berührt haben. Median Minute ab Session-Open.</p></div>
-<div class='card'><h3>Halten die Levels besser als Zufall?</h3>
-{table(lvr, {'Berührungen': '{:.0f}', 'hält %': '{:.0f}', 'Zufall hält %': '{:.0f}', 'Vorteil pp': '{:+.0f}', 'z': '{:+.1f}'})}
-<p class='note'>Gehalten = Preis dreht 0,25 IVB-Breiten zurück, bevor er 0,25 Breiten durch das Level läuft. Zufall = dieselbe Messung an Level ± 0,25 / 0,5 Breiten. Erst ab |z| ≥ 2 ist ein Unterschied wahrscheinlich echt.</p></div>"""
+<div class='card'><h3>Halten die Levels? (✓ / ✗ im Chart)</h3>
+{table(lvr, {'entschieden': '{:.0f}', 'gehalten am Level': '{:.0f} %', 'gehalten daneben': '{:.0f} %', 'Unterschied': '{:+.0f} pp', 'z': '{:+.1f}'})}
+<p class='note'>{RX_NOTE} Erst ab |z| ≥ 2 und {MIN_TRADES} Fällen ist ein Unterschied wahrscheinlich echt. Mit jeder eingetragenen MMT-Session wächst die Tabelle; zum Vergleich steht dieselbe Messung über die ganze Historie (eigene Formel) unter „Wahrscheinlichkeiten“.</p></div>"""
 
     # ------------------------------------------------------------------ Wahrscheinlichkeiten
     sec["wahrscheinlichkeiten"] = prob_html(mx, sess, lv0, ref, pool, basis, sp.ivb_minutes)
@@ -256,7 +261,8 @@ def main(out: Path, site: bool = False) -> None:
 <div class='card'><h3>Levels: eigene Rechnung gegen MMT</h3>
 <p class='note'>{ivb_txt}PROT und EXT/STD kalibriert MMT selbst – exakt nachbauen ließ sich das bisher nicht. Deshalb gilt: an Tagen mit MMT-Eintrag die MMT-Werte, in den {CARRY_DAYS} Tagen danach die fortgeschriebenen MMT-Faktoren × eigene IVB-Breite, sonst die eigene Formel. Mittlere Abweichung zu MMT in IVB-Breiten (kleiner ist besser):</p>
 {carry_html(SC.carry_vs_formula(lv0, ref))}</div>
-{selfcheck_html(path, ismmt, f_last, f_mmt, qcmp)}
+{selfcheck_html(path, ismmt, f_last, f_mmt, qcmp, lrw)}
+{sim_html(T, path, lrw, ismmt)}
 {live_check_html(PB.live_check(LS, len(pool) - 365))}
 {night_html(NI, n_scaled, n_fa, n_fb)}"""
 
@@ -445,6 +451,9 @@ def prob_html(mx, sess, lv0, ref, pool, basis, ivb) -> str:
                           "Unterschied": "{:+.1f} pp", "z": "{:+.1f}"})
     any_sig = (tv["z"].abs() >= 2).any()
     piv_n = sum(len(x) for x in piv)
+    hold = RX.summary(RX.table(mx, lv0, pool, ivb))
+    hold_tab = table(hold, {"entschieden": "{:,.0f}", "gehalten am Level": "{:.0f} %", "gehalten daneben": "{:.0f} %",
+                            "Unterschied": "{:+.1f} pp", "z": "{:+.1f}"})
 
     return f"""
 <h2>Wahrscheinlichkeiten · {_th(len(p))} Sessions</h2>
@@ -462,7 +471,9 @@ def prob_html(mx, sess, lv0, ref, pool, basis, ivb) -> str:
 <div class='card'><h2 class='h2c'>3 · Wo dreht der Preis?</h2>
 <p class='note'>Wendepunkt = Hoch oder Tief nach IVB-Ende, nach dem der Preis mindestens {_dec(PB.PIVOT_REV, 1)} IVB-Breiten und {_dec(PB.PIVOT_PCT, 1)} % zurücklief ({_th(piv_n)} Wendepunkte). Reagiert der Preis an einem Level, hat die Linie bei 0 eine Spitze.</p>
 {turn_chart}{turn_tab}
-<p class='note'>{"Mindestens ein Level hebt sich ab (|z| ≥ 2)." if any_sig else "Kein Level hebt sich ab: Der Preis dreht an IVB-Rand, Vortags-IVB, PROT, EXT AVG und STD-1 nicht häufiger als 0,25–0,65 Breiten daneben."} IVB und Vortags-IVB sind exakt; PROT, EXT AVG und STD-1 sind hier mit der eigenen Formel gerechnet (für die ganze Historie gibt es keine MMT-Werte) – an den MMT-Tagen allein steht der Vergleich unter „Statistik“.</p></div>"""
+<p class='note'>{"Mindestens ein Level hebt sich ab (|z| ≥ 2)." if any_sig else "Kein Level hebt sich ab: Der Preis dreht an IVB-Rand, Vortags-IVB, PROT, EXT AVG und STD-1 nicht häufiger als 0,25–0,65 Breiten daneben."} IVB und Vortags-IVB sind exakt; PROT, EXT AVG und STD-1 sind hier mit der eigenen Formel gerechnet (für die ganze Historie gibt es keine MMT-Werte) – an den MMT-Tagen allein steht der Vergleich unter „Statistik“.</p>
+<h3>Hält das Level? (dieselbe Messung wie ✓ / ✗ im Chart)</h3>{hold_tab}
+<p class='note'>{RX_NOTE} PROT, EXT AVG und STD hier mit der eigenen Formel; mit MMT-Werten unter „Statistik“.</p></div>"""
 
 
 def carry_html(cf: pd.DataFrame) -> str:
@@ -482,21 +493,42 @@ def carry_html(cf: pd.DataFrame) -> str:
 
 
 MIN_TRADES = 10
+_REV = f"{RX.REV:g}".replace(".", ",")
+RX_NOTE = (f"✓ gehalten = nach der ersten Berührung läuft der Preis {_REV} IVB-Breiten vom Level zurück, bevor er {_REV} Breiten "
+           f"jenseits war; ✗ gebrochen = umgekehrt (beides in derselben Minute = gebrochen); was bis Session-Ende offen bleibt, "
+           "zählt nicht. „Daneben“ = dieselbe Messung an Level ± 0,25 / 0,5 Breiten in denselben Sessions – bei reinem Zufall "
+           "hält ein Level etwa gleich oft wie die Stellen daneben.")
 
 
-def selfcheck_html(path, ismmt, f_last, f_mmt, qcmp) -> str:
+def sim_html(T: dict, path: list, lr: np.ndarray, ismmt: list) -> str:
+    """Vergleichssessions: die jüngsten gegen die mit der ähnlichsten IVB-Breite – geprüft auf dem letzten Jahr."""
+    n = len(path)
+    tage = list(range(max(SC.SIM_WIN, n - 365), n))
+    rows = []
+    for lab, x in ((f"die letzten {SC.QUOTE_N}", None), (f"{SC.QUOTE_N} mit ähnlichster IVB-Breite (aus {SC.SIM_WIN}) · verwendet", lr)):
+        f = SC.level_forecasts(T, path, ismmt, "last", x, tage)
+        fc = SC.fan_coverage(path, tage, lr=x)
+        rows.append({"Vergleichssessions": lab, "Brier Quoten": SC.brier(f)[0], "Korridor dunkel (Soll 50 %)": fc["dunkel"],
+                     "hell (Soll 80 %)": fc["hell"], "Pinball Korridor": fc["pinball"]})
+    t = table(pd.DataFrame(rows), {"Brier Quoten": "{:.4f}", "Korridor dunkel (Soll 50 %)": "{:.0f} %", "hell (Soll 80 %)": "{:.0f} %",
+                                   "Pinball Korridor": "{:.3f}"})
+    return f"""<div class='card'><h3>Vergleichssessions: ähnliche IVB-Breite</h3>
+<p class='note'>Eine schmale IVB (gemessen am Median der {SC.WIDTH_N} Sessions davor) läuft in Breiten gerechnet deutlich weiter als eine breite. Deshalb kommen Quoten und Korridor aus den {SC.QUOTE_N} Sessions mit der ähnlichsten relativen Breite unter den letzten {SC.SIM_WIN}. Geprüft auf den letzten {len(tage)} Sessions, alle Levels, ohne Blick in die Zukunft (kleiner ist besser):</p>{t}</div>"""
+
+
+def selfcheck_html(path, ismmt, f_last, f_mmt, qcmp, lr) -> str:
     """Abschnitt „Selbstkontrolle": wie gut Korridor und Level-Quoten bisher getroffen haben."""
     n = len(path)
     mm = [i for i, f in enumerate(ismmt) if f]
     rows = []
     for lab, test in ((f"letzte 20 Sessions", list(range(n - 20, n))), ("letzte 60 Sessions", list(range(n - 60, n))),
                       ("letzte 250 Sessions", list(range(n - 250, n))), (f"MMT-Sessions ({len(mm)})", mm)):
-        r = SC.fan_coverage(path, test)
+        r = SC.fan_coverage(path, test, lr=lr)
         rows.append({"geprüft an": lab, "im dunklen Band (Soll 50 %)": r["dunkel"], "im hellen Band (Soll 80 %)": r["hell"],
                      "Prüfpunkte": r["n"]})
     fan = table(pd.DataFrame(rows), {"im dunklen Band (Soll 50 %)": "{:.0f} %", "im hellen Band (Soll 80 %)": "{:.0f} %",
                                      "Prüfpunkte": "{:,.0f}"})
-    names = {"last": f"letzte {SC.QUOTE_N} Sessions", "mmt": f"nur MMT-Sessions ({len(mm)})"}
+    names = {"last": f"{SC.QUOTE_N} Sessions mit ähnlicher IVB-Breite", "mmt": f"nur MMT-Sessions ({len(mm)})"}
     f = f_last if qcmp["best"] == "last" else f_mmt
     if f.empty:
         lev = "<p class='note'>Noch zu wenige MMT-Sessions für eine Prüfung.</p>"
@@ -514,7 +546,7 @@ def selfcheck_html(path, ismmt, f_last, f_mmt, qcmp) -> str:
                " Umschalten geht im Chart unter „Einstellungen“.</p>")
     return f"""
 <h2>Selbstkontrolle der Prognosen</h2><p class='lead'>Jede Nacht neu gerechnet, ohne Blick in die Zukunft – genau so, wie die Seite es an jedem Tag gezeigt hätte (Uhrzeiten 16:00, 16:30, 17:30, 18:30, 19:30, 20:30).</p>
-<div class='card'><h3>Grauer Korridor</h3><p class='note'>Aus den letzten {SC.FAN_N} Sessions vor dem jeweiligen Tag (alle Tage – der Korridor braucht keine MMT-Werte). Wie oft lag der tatsächliche Verlauf im Band?</p>{fan}</div>
+<div class='card'><h3>Grauer Korridor</h3><p class='note'>Aus den {SC.FAN_N} Sessions mit der ähnlichsten IVB-Breite unter den letzten {SC.SIM_WIN} vor dem jeweiligen Tag (alle Tage – der Korridor braucht keine MMT-Werte). Wie oft lag der tatsächliche Verlauf im Band?</p>{fan}</div>
 <div class='card'><h3>Quoten in „Nächste Levels“</h3><p class='note'>Geprüft an den MMT-Sessions. Zeigt die Seite z. B. 30–50 %, sollte das Level in etwa 40 % dieser Fälle auch erreicht worden sein.</p>{lev}</div>"""
 
 
@@ -561,7 +593,7 @@ CHART_HTML = """
   <div class='sidef'><span id='nfan'></span><button id='setbtn' class='lnk'>Einstellungen</button></div>
   <div id='settings' class='settings' hidden>
    <div class='lab'>Vergleichen mit</div>
-   <div class='grp seg' id='basis'><button data-v='last'>letzte 100</button><button data-v='mmt'>MMT-Sessions</button><button data-v='hist'>ganze Historie</button></div>
+   <div class='grp seg' id='basis'><button data-v='last'>ähnliche Breite</button><button data-v='mmt'>MMT-Sessions</button><button data-v='hist'>ganze Historie</button></div>
    <label class='chk' id='kwrap'>die ähnlichsten <input type='range' id='o_k' min='20' max='300' step='10' value='60'> <b id='kv'>60</b></label>
    <label class='chk'><input type='checkbox' id='o_status'> nur Sessions mit gleichem Status</label>
    <label class='chk'><input type='checkbox' id='o_ghost' checked> Rest der Session blass zeigen</label>
@@ -644,6 +676,7 @@ select{max-width:min(380px,62vw)}
 .settings[hidden]{display:none}.settings{display:flex;flex-direction:column;gap:2px;padding:4px 0}.settings .lab{color:var(--mut);font-size:13px;margin-top:4px}
 .chartbox{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column}
 .chead{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding-bottom:6px}
+.rk{font-size:12px;color:var(--mut);margin-left:6px;white-space:nowrap}.rk.ok{color:#26A69A}.rk.no{color:#EF5350}
 .fleg{position:absolute;left:52px;bottom:34px;display:flex;gap:12px;font-size:12px;color:#C9CED6;pointer-events:none;z-index:3;background:rgba(21,25,34,.75);padding:2px 7px;border-radius:5px}.fleg[hidden]{display:none}.sw{display:inline-block;width:16px;height:11px;border-radius:2px;margin-right:7px;vertical-align:-1px}
 .s1{background:rgba(255,255,255,.2)}.s2{background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.22)}
 .left{margin-left:auto;display:flex;align-items:center;gap:10px;color:#C9CED6;font-size:14px;white-space:nowrap}
@@ -664,7 +697,7 @@ select{max-width:min(380px,62vw)}
 __LWC__<script>
 "use strict";
 const META=__META__,INLINE=__POOL__;
-const D={days:[],mmt:[],scen:[],T:{},R:{},P:[],charts:META.charts,style:META.style,scenarios:META.scenarios};
+const D={days:[],mmt:[],scen:[],W:[],T:{},R:{},P:[],charts:META.charts,style:META.style,scenarios:META.scenarios};
 const TABS=['chart','wahrscheinlichkeiten','statistik','sessions','validierung'];
 function show(t){if(!TABS.includes(t))t='chart';
  document.querySelectorAll('.tab').forEach(s=>s.classList.toggle('on',s.id==='s-'+t));
@@ -681,6 +714,12 @@ const WD=['So','Mo','Di','Mi','Do','Fr','Sa'];
 function dayLabel(d){const t=new Date(d+'T12:00:00Z');return WD[t.getUTCDay()]+' '+d.slice(8,10)+'.'+d.slice(5,7)+'.'+d.slice(0,4)}
 function clock(o,m){return new Date(o+m*60000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Berlin'})}
 function wilson(k,n){if(!n)return[NaN,NaN];const z=1.96,p=k/n,d=1+z*z/n,c=(p+z*z/(2*n))/d,h=z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n))/d;return[Math.max(0,c-h),Math.min(1,c+h)]}
+// relative IVB-Breite (log, Breite / Median der wn Sessions davor) und Auswahl der ähnlichsten Sessions – wie ivb.selfcheck
+function lrw(i){const n=META.wn;if(i<n)return 0;const a=D.W.slice(i-n,i).sort((x,y)=>x-y),h=n>>1,m=n%2?a[h]:(a[h-1]+a[h])/2;return D.W[i]>0&&m>0?Math.log(D.W[i]/m):0}
+function near(cand,i,k){const r=lrw(i);return cand.map(x=>[x,Math.abs(lrw(x)-r)]).sort((a,b)=>a[1]-b[1]).slice(0,k).map(x=>x[0])}
+function widthWord(i){const r=Math.exp(lrw(i));return i<META.wn?'':(r<0.8?'schmal':r>1.25?'breit':'normal')+' ('+fmt(r,1)+'× üblich)'}
+function rxText(ch,k,M){const r=ch.rx&&ch.rx[k];if(!r||r[0]>=M)return'';const known=r[1]!==0&&r[2]>=0&&r[2]<M;
+ return known?(r[1]>0?`<span class='rk ok'>✓ gehalten</span>`:`<span class='rk no'>✗ gebrochen</span>`):`<span class='rk'>offen</span>`}
 function quant(a,q){if(!a.length)return NaN;const s=a.slice().sort((x,y)=>x-y),p=(s.length-1)*q,i=Math.floor(p);return s[i]+(s[Math.min(i+1,s.length-1)]-s[i])*(p-i)}
 function words(p){return p<.15?'kaum wahrscheinlich':p<.35?'eher unwahrscheinlich':p<.65?'etwa offen':p<.85?'eher wahrscheinlich':'sehr wahrscheinlich'}
 const kn=(t,M)=>t>=0&&t<M;
@@ -706,13 +745,15 @@ function compute(){
  const m1b=ch.m1&&ch.m1.slice(0,M).filter(Boolean).pop(),bar=ch.c[k0]||ch.c.slice(0,k0+1).filter(Boolean).pop();const price=m1b?m1b[3]:bar[3];
  const me=status(di,M),mePos=(price-lv.ivb_mid)/w*100;
  let an=[];const same=i=>{if(!S.status)return true;const s=status(i,M);return s[0]===me[0]&&s[1]===me[1]&&s[2]===me[2]};
- if(S.basis==='last'){const q=[];for(let i=di-1;i>=0&&q.length<META.q_n;i--)if(D.P[i][k0]!=null)q.push(i);an=q.filter(same)} // wie ivb.selfcheck (QUOTE_N)
- else for(let i=0;i<N;i++){if(D.days[i]>=d)continue;if(S.basis==='mmt'&&!D.mmt[i])continue;
-  if(D.P[i][k0]==null)continue;if(!same(i))continue;an.push(i)}
+ const recent=k=>{const q=[];for(let i=di-1;i>=0&&q.length<k;i--)if(D.P[i][k0]!=null)q.push(i);return q};
+ if(S.basis==='last')an=near(recent(META.sim_win),di,META.q_n).filter(same); // wie ivb.selfcheck: ähnlichste IVB-Breite unter den letzten sim_win
+ else{for(let i=N-1;i>=0;i--){if(D.days[i]>=d)continue;if(S.basis==='mmt'&&!D.mmt[i])continue;
+  if(D.P[i][k0]==null)continue;an.push(i)}
+  if(S.basis==='mmt'&&an.length>META.q_n)an=near(an,di,META.q_n);an=an.filter(same)}
  const before=an.length;
  if(S.basis==='hist'&&an.length>S.K){an.sort((a,b)=>Math.abs(D.P[a][k0]-mePos)-Math.abs(D.P[b][k0]-mePos));an=an.slice(0,S.K)}
- // Korridor: die letzten FAN_N Sessions vor diesem Tag (alle Tage) – geprüft in „Validierung"
- const fs=[];for(let i=di-1;i>=0&&fs.length<META.fan_n;i--)if(D.P[i][k0]!=null)fs.push(i);
+ // Korridor: die FAN_N Sessions mit der ähnlichsten IVB-Breite unter den letzten sim_win (alle Tage) – geprüft in „Validierung"
+ const fs=near(recent(META.sim_win),di,META.fan_n);
  let fan=null;
  if(fs.length>=3&&k0<77){fan=[[k0,price,price,price,price,price]];for(let j=k0+1;j<78;j++){const v=[];for(const i of fs){const a=D.P[i][j],b=D.P[i][k0];if(a!=null&&b!=null)v.push((a-b)/100*w)}
   fan.push([j,...[.1,.25,.5,.75,.9].map(q=>price+quant(v,q))])}}
@@ -791,14 +832,14 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
   r.hit?`${nm} ist schon erreicht (${clock(o,r.t)}).`:isNaN(r.p)||r.n<5?`${nm}: zu wenige Vergleichsfälle für eine Quote.`:
   `${nm} bis Session-Ende: ${words(r.p)} – ${pct(r.p)}.`;
  const bn=S.basis==='mmt'?'MMT-Sessions':S.basis==='last'?'Sessions':'Sessions der Historie';
- const qsrc=S.basis==='last'?(S.status?`aus ${n} der letzten ${META.q_n} Sessions mit gleichem Status`:`aus den letzten ${n} Sessions`):`aus ${n} vergleichbaren ${bn}`+(S.status?' mit gleichem Status':'');
+ const qsrc=S.basis==='last'?(S.status?`aus ${n} der ${META.q_n} Sessions mit ähnlicher IVB-Breite, gleicher Status`:`aus den ${n} Sessions mit ähnlichster IVB-Breite`):`aus ${n} vergleichbaren ${bn}`+(S.status?' mit gleichem Status':'');
  const src=c.ch.src||'berechnet',srcT=src.startsWith('MMT')?'Levels aus MMT':src.startsWith('fortgeschrieben')?'Levels '+src:'Levels berechnet (eigene Formel)';
- $('h3').innerHTML=`${dayLabel(c.d)}, ${clock(o,Math.min(M,389))} · ${statusText(c.me)} · ${srcT} · Quoten ${qsrc}.`+
+ $('h3').innerHTML=`${dayLabel(c.d)}, ${clock(o,Math.min(M,389))} · ${statusText(c.me)}${widthWord(c.di)?' · IVB '+widthWord(c.di):''} · ${srcT} · Quoten ${qsrc}.`+
   (n<30?' <span style="color:#FFB74D">Unter 30 Fällen sind die Quoten grob.</span>':'');
  const rest=390-M;$('left').textContent=rest<=0?(tl?(Date.now()<nx?`nächste IVB in ${dur((nx-Date.now())/6e4)}`:'nächste IVB läuft'):'Session beendet'):`noch ${dur(rest)}`+(c.ch.live&&!c.ch.complete&&M>=liveMax(c.d)?' · live':'');
  $('progi').style.width=(M/390*100)+'%';
  $('mt').textContent=M>=390?'Session-Ende':clock(o,M)+' Uhr';syncTf();sessUI();
- $('nfan').textContent=C.night?`grauer Korridor aus den letzten ${C.night.n} Nächten`:`Quoten ${qsrc} · grauer Korridor aus den letzten ${c.fs.length} Sessions`;
+ $('nfan').textContent=C.night?`grauer Korridor aus den letzten ${C.night.n} Nächten`:`Quoten ${qsrc} · grauer Korridor aus den ${c.fs.length} Sessions mit ähnlichster IVB-Breite`;
  // Liste
  const all=Object.values(c.L);
  const open=all.filter(x=>!x.hit&&!isNaN(x.p)&&x.k!=='ivb_mid');
@@ -810,16 +851,16 @@ function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb
   const hits=all.filter(x=>x.hit&&x.k!=='ivb_mid').sort((a,b)=>a.t-b.t),miss=all.filter(x=>!x.hit&&x.k!=='ivb_mid'&&!x.k.startsWith('pd_')).sort((a,b)=>b.v-a.v);
   let h=`<div class='bil'><div class='kv'><span>Szenario</span><b>${D.scenarios[c.ch.scen]||'–'}</b></div>`;
   h+=`<div class='kv'><span>Spanne</span><b>${fmt(Math.min(...c.ch.c.filter(Boolean).map(b=>b[2])))} – ${fmt(Math.max(...c.ch.c.filter(Boolean).map(b=>b[1])))}</b></div></div>`;
-  h+=`<div class='lab'>Erreicht (${hits.length})</div>`+(hits.length?hits.map(x=>`<button class='rowl${x.k===S.sel?' sel':''}' data-k='${x.k}'><span class='dot' style='background:${D.style[x.k][1]}'></span><span>${D.style[x.k][0]} <em>${fmt(x.v)}</em></span><em></em><b>${clock(o,x.t)}</b></button>`).join(''):`<p class='mut'>kein Level außerhalb der IVB</p>`);
+  h+=`<div class='lab'>Erreicht (${hits.length})</div>`+(hits.length?hits.map(x=>`<button class='rowl${x.k===S.sel?' sel':''}' data-k='${x.k}'><span class='dot' style='background:${D.style[x.k][1]}'></span><span>${D.style[x.k][0]} <em>${fmt(x.v)}</em></span><em>${rxText(c.ch,x.k,M)}</em><b>${clock(o,x.t)}</b></button>`).join(''):`<p class='mut'>kein Level außerhalb der IVB</p>`);
   h+=`<div class='lab'>Nicht erreicht</div><p class='mut'>${miss.map(x=>D.style[x.k][0]).join(' · ')||'–'}</p>`;
   if(tl)h+=nightHTML(C.night,c)+`<p class='mut'>${nxt}. Danach stehen hier wieder die Quoten der neuen Session.</p>`;
   $('list').innerHTML=h}
  else if(!S.all){$('list').innerHTML=C.cards.map(k=>c.L[k]).sort((a,b)=>b.v-a.v).map(x=>{const st=D.style[x.k],ci=x.ci||[NaN,NaN];
    return `<button class='cd${x.k===S.sel?' sel':''}' data-k='${x.k}'><div class='r1'><span class='nm'>${st[0]}</span><span class='px'>${fmt(x.v)}</span><span class='big'>${x.hit?'✓':isNaN(x.p)?'–':pct(x.p)}</span></div>`+
-   `<div class='r2'>${x.hit?`<span class='chip hit'>erreicht ${clock(o,x.t)}</span>`:`<span class='chip'>offen</span>`}<span>${x.dist>=0?'+':''}${fmt(x.dist*100,2)} %</span><span class='mut'>${x.hit?'':'erreichen es'}</span></div>`+
+   `<div class='r2'>${x.hit?`<span class='chip hit'>erreicht ${clock(o,x.t)}</span>${rxText(c.ch,x.k,M)}`:`<span class='chip'>offen</span>`}<span>${x.dist>=0?'+':''}${fmt(x.dist*100,2)} %</span><span class='mut'>${x.hit?'':'erreichen es'}</span></div>`+
    (isNaN(x.p)?'':`<div class='trk'><i style='left:${ci[0]*100}%;width:${(ci[1]-ci[0])*100}%'></i><b style='left:${x.p*100}%'></b></div>`)+`</button>`}).join('')}
  else{let h='',pp=false;for(const x of all.sort((a,b)=>b.v-a.v)){if(!pp&&x.v<p){h+=`<div class='price'>Preis ${fmt(p)}</div>`;pp=true}
-   h+=`<button class='rowl${x.k===S.sel?' sel':''}' data-k='${x.k}'><span class='dot' style='background:${D.style[x.k][1]}'></span><span>${D.style[x.k][0]} <em>${fmt(x.v)}</em></span><em>${x.hit?'✓ '+clock(o,x.t):truth(x)}</em><b>${x.hit?'':isNaN(x.p)?'–':pct(x.p)}</b></button>`}
+   h+=`<button class='rowl${x.k===S.sel?' sel':''}' data-k='${x.k}'><span class='dot' style='background:${D.style[x.k][1]}'></span><span>${D.style[x.k][0]} <em>${fmt(x.v)}</em></span><em>${x.hit?'erreicht '+clock(o,x.t)+' '+rxText(c.ch,x.k,M):truth(x)}</em><b>${x.hit?'':isNaN(x.p)?'–':pct(x.p)}</b></button>`}
   if(!pp)h+=`<div class='price'>Preis ${fmt(p)}</div>`;$('list').innerHTML=h}
  $('allbtn').textContent=S.all?'nur die nächsten':'alle Levels';
  // Details zum gewählten Level
@@ -897,6 +938,14 @@ function overlay(cx,sz,bg){const c=C;if(!c.ch||TIMES.length<2)return;const o=c.c
  // Beschriftungen ohne Überlappung: rechts am jüngsten Abschnitt, bei beendeter Session die Session-Levels am Session-Ende
  for(const L of [labE,lab]){L.sort((a,b)=>a.y-b.y);for(let i=1;i<L.length;i++)if(L[i].y-L[i-1].y<13)L[i].y=L[i-1].y+13;
   for(const l of L){const w=cx.measureText(l.t).width+6;let x=Math.min(l.x,W)-4;const rt=x-w>4;if(!rt)x=Math.max(l.x,0)+6;cx.textAlign=rt?'right':'left';cx.fillStyle='rgba(21,25,34,.8)';cx.fillRect(rt?x-w+3:x-3,l.y-11,w,12);cx.fillStyle=l.col;cx.fillText(l.t,x,l.y-2)}}
+ // Reaktion an der ersten Berührung: ✓ gehalten, ✗ gebrochen, grauer Punkt = noch offen (nur, was bis zum Regler feststeht)
+ for(const s of segs){const rx=s.ch.rx;if(!rx)continue;for(const k in rx){const [t,r,td]=rx[k],tm=s.ch.o+t*6e4;if(tm>=cutMs||s.ch.lv[k]==null)continue;
+  const y=Y(s.ch.lv[k]),x=xOf(tm/1000);if(y==null||x==null||x<-8||x>W+8||y<-8||y>sz.height+8)continue;
+  const known=r!==0&&td>=0&&s.ch.o+td*6e4<cutMs;cx.globalAlpha=s.sel?1:.8;
+  cx.beginPath();cx.arc(x,y,6,0,7);cx.fillStyle=!known?'#8A93A3':r>0?'#26A69A':'#EF5350';cx.fill();cx.lineWidth=1.5;cx.strokeStyle='#151922';cx.stroke();
+  cx.strokeStyle='#fff';cx.fillStyle='#fff';cx.lineWidth=1.6;cx.beginPath();
+  if(!known){cx.arc(x,y,1.6,0,7);cx.fill()}else if(r>0){cx.moveTo(x-3,y);cx.lineTo(x-1,y+2.5);cx.lineTo(x+3.2,y-2.5);cx.stroke()}
+  else{cx.moveTo(x-2.5,y-2.5);cx.lineTo(x+2.5,y+2.5);cx.moveTo(x+2.5,y-2.5);cx.lineTo(x-2.5,y+2.5);cx.stroke()}cx.globalAlpha=1}}
  cx.lineWidth=1;
  if(S.cut){const x=X(M),yp=Y(c.price);if(x!=null){cx.strokeStyle='#8a919c';cx.setLineDash([3,4]);cx.beginPath();cx.moveTo(Math.round(x)+.5,0);cx.lineTo(Math.round(x)+.5,sz.height);cx.stroke();cx.setLineDash([]);
   cx.fillStyle='#C9CED6';cx.textAlign='center';cx.font='11.5px Inter,system-ui,sans-serif';cx.fillText('Stand '+clock(c.ch.o,M),x,sz.height-8);if(yp!=null){cx.fillStyle='#fff';cx.beginPath();cx.arc(x,yp,3.5,0,7);cx.fill()}}}
@@ -999,7 +1048,7 @@ chart.subscribeClick(p=>{if(!p||!p.point||p.time==null)return;const t=p.time*100
   const M=Math.max(15,Math.min(liveMax(d),m+S.tf));if(d!==S.day){S.M=M;setDay(d)}S.M=M;mi.value=M;render();return}});
 document.querySelectorAll('#basis button').forEach(b=>b.onclick=()=>{S.basis=b.dataset.v;if(!S.stTouched){S.status=S.basis==='hist';$('o_status').checked=S.status}syncCtl();render()});
 function syncCtl(){document.querySelectorAll('#basis button').forEach(b=>b.classList.toggle('on',b.dataset.v===S.basis));$('kwrap').style.display=S.basis==='hist'?'flex':'none';
- document.querySelector("#basis [data-v=last]").textContent=`letzte ${META.q_n}`+(META.qbasis==='last'?' ✓':'');
+ document.querySelector("#basis [data-v=last]").textContent='ähnliche Breite'+(META.qbasis==='last'?' ✓':'');
  document.querySelector("#basis [data-v=mmt]").textContent=`MMT-Sessions (${D.mmt.reduce((a,b)=>a+b,0)})`+(META.qbasis==='mmt'?' ✓':'');
  document.querySelector("#basis [data-v=hist]").textContent=`ganze Historie (${N})`}
 $('o_status').onchange=e=>{S.status=e.target.checked;S.stTouched=true;render()};
@@ -1110,17 +1159,25 @@ function sessionFrom(d,prev,extHist){ // eine Live-Session wie ivb.sessions/leve
  const post=H.slice(I,n),postL=Lo.slice(I,n),ext=[day,Math.max(0,Math.max(...post)-hi)/w,Math.max(0,lo-Math.min(...postL))/w];
  const R={};for(const k of LK)R[k]=lv[k]==null?null:Math.round((lv[k]-mid)/w*100);
  const m1=[];for(let m=0;m<L;m++)m1.push(m<n?[O[m],H[m],Lo[m],C[m]]:null);
- return{d,o,n,day,lv,src,T,scen,complete,c5,P,R,ext,m1,ivb:[hi,lo],mmt:src.startsWith('MMT')?1:0}}
+ const rx={};for(const k of RXK){const r=react(H,Lo,C,n,lv[k],w,I);if(r)rx[k]=r}
+ return{d,o,n,day,lv,src,T,scen,complete,c5,P,R,ext,m1,rx,ivb:[hi,lo],mmt:src.startsWith('MMT')?1:0}}
+// Hält das Level? wie ivb.reaction.react: [Berührung, 1 gehalten / -1 gebrochen / 0 offen, Entscheidung]
+const RXK=['ivb_high','ivb_low','prot_up','prot_dn','ext_avg_up','ext_avg_dn','std1_up','std1_dn','std2_up','std2_dn','std3_up','std3_dn','pd_ivb_high','pd_ivb_mid','pd_ivb_low'];
+function react(H,L,C,n,v,w,I){if(v==null||!isFinite(v)||!(w>0))return null;let t=-1;
+ for(let m=I;m<n;m++){const p=m?C[m-1]:C[0];if(Math.min(L[m],p)<=v&&v<=Math.max(H[m],p)){t=m;break}}
+ if(t<0)return null;const up=C[t-1]<=v,far=up?v+LV.rev*w:v-LV.rev*w,back=up?v-LV.rev*w:v+LV.rev*w;
+ for(let m=t;m<n;m++){if(up?H[m]>=far:L[m]<=far)return[t,-1,m];if(m>t&&(up?L[m]<=back:H[m]>=back))return[t,1,m]}
+ return[t,0,-1]}
 //</parity>
 let histN=0,liveSet=[];
 function applyLive(){ // Live-Sessions an D anhängen (vorherige Live-Einträge ersetzen)
- for(const a of ['days','mmt','scen','P'])D[a].length=histN;for(const k in D.T)D.T[k].length=histN;for(const k in D.R)D.R[k].length=histN;
+ for(const a of ['days','mmt','scen','W','P'])D[a].length=histN;for(const k in D.T)D.T[k].length=histN;for(const k in D.R)D.R[k].length=histN;
  for(const s of liveSet)if(s.day)delete D.charts[s.day];
  liveSet=[];MF=Object.assign({},LV.mf);let prev=[LV.last[1],LV.last[2]],ext=LV.ext.slice();
  for(const d of liveDays()){const s=sessionFrom(d,prev,ext);liveSet.push(s);if(s.pending)break;
-  D.days.push(s.day);D.mmt.push(s.mmt);D.scen.push(s.scen||'G');D.P.push(s.P);
+  D.days.push(s.day);D.mmt.push(s.mmt);D.scen.push(s.scen||'G');D.W.push(Math.round((s.ivb[0]-s.ivb[1])*10)/10);D.P.push(s.P);
   for(const k in D.T)D.T[k].push(s.T[k]??-1);for(const k in D.R)D.R[k].push(s.R[k]??null);
-  D.charts[s.day]={o:s.o,src:s.src,scen:s.scen,lv:s.lv,c:s.c5,m1:s.m1,live:true,complete:s.complete,n:s.n};
+  D.charts[s.day]={o:s.o,src:s.src,scen:s.scen,lv:s.lv,c:s.c5,m1:s.m1,rx:s.rx,live:true,complete:s.complete,n:s.n};
   prev=s.ivb;if(s.complete)ext.push(s.ext)}
  reindex()}
 function liveMax(d){const ch=D.charts[d];return ch&&ch.live&&!ch.complete?Math.max(15,ch.n):390}
@@ -1170,7 +1227,7 @@ function mmtForm(){const ch=D.charts[S.day],box=$('mmtbox');if(!ch){box.innerHTM
  $('mmtdel').onclick=async()=>{if(!confirm('MMT-Werte für '+dayLabel(day)+' löschen?'))return;try{localStorage.removeItem('mmt:'+day)}catch(e){}
   try{const r=await call('DELETE',null,'?day='+day);if(r.status===200)delete REM[day]}catch(e){}after()}}
 
-function merge(p){const n0=D.days.length;D.days.push(...p.days);D.mmt.push(...p.mmt);D.scen.push(...p.scen);D.P.push(...p.P);
+function merge(p){const n0=D.days.length;D.days.push(...p.days);D.mmt.push(...p.mmt);D.W.push(...p.W);D.scen.push(...p.scen);D.P.push(...p.P);
  for(const k in p.T){(D.T[k]=D.T[k]||[]).push(...p.T[k])}for(const k in p.R){(D.R[k]=D.R[k]||[]).push(...p.R[k])}}
 async function init(){
  try{const parts=INLINE?META.months.map(m=>INLINE[m]):await Promise.all(META.months.map(m=>fetch('data/'+m+'.json').then(r=>{if(!r.ok)throw Error(m+': HTTP '+r.status);return r.json()})));parts.forEach(merge)}

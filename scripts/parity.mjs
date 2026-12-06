@@ -85,6 +85,9 @@ for (const day of days) {
     if (dp >= 0) diffs.push(`Pfad ab 5-min-Schritt ${dp}: ${s.P[dp]} ≠ ${md.P[i][dp]}`);
     for (const k of Object.keys(md.R)) if (md.R[k][i] != null && Math.abs((s.R[k] ?? 1e9) - md.R[k][i]) > 1) diffs.push(`R ${k}`);
   } else diffs.push('Monatsdaten fehlen');
+  // Reaktion an den Levels (✓/✗) wie ivb.reaction
+  for (const k of new Set([...Object.keys(ch.rx || {}), ...Object.keys(s.rx || {})]))
+    if (JSON.stringify((ch.rx || {})[k]) !== JSON.stringify((s.rx || {})[k])) diffs.push(`Reaktion ${k} ${JSON.stringify(s.rx[k])} ≠ ${JSON.stringify((ch.rx || {})[k])}`);
   checked++;
   if (diffs.length) bad++;
   rows.push(`${day}  ${ch.src.padEnd(28)} ${diffs.length ? '✗ ' + diffs.slice(0, 6).join(' · ') : '✓'}`);
