@@ -28,6 +28,7 @@ let bars1={},REM={};`;
 const ctx = vm.createContext({ __LV: LV, Math, Object, JSON, Date, NaN, isNaN, isFinite });
 vm.runInContext(prelude + core + ';globalThis.__run=(bars,rem,mf,d,prev,ext)=>{bars1=bars;REM=rem;MF=mf;return sessionFrom(d,prev,ext)}', ctx);
 const run = ctx.__run;
+const sessOpen = vm.runInContext('sessOpen', ctx);
 
 // Prüf-Konstanten im Block müssen zu den Konstanten der Seite passen
 for (const name of ['TL', 'LAD', 'LK']) {
@@ -57,7 +58,7 @@ let bad = 0, checked = 0;
 const rows = [];
 for (const day of days) {
   const ch = charts[day], m1 = JSON.parse(fs.readFileSync(path.join(SITE, 'c1', day + '.json'), 'utf8'));
-  const d = Date.parse(day + 'T00:00:00Z'), o = d + LV.open_min * 6e4, bars = {};
+  const d = Date.parse(day + 'T00:00:00Z'), o = sessOpen(d), bars = {};
   m1.forEach((x, m) => { if (x) bars[o + m * 6e4] = x });
   const ext = LV.ext.filter(e => e[0] < day);
   const lv = ch.lv, prev = lv.pd_ivb_high == null ? null : [lv.pd_ivb_high, lv.pd_ivb_low];

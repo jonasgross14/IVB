@@ -5,7 +5,9 @@ als in Prozent). Deshalb wird in Basispunkten (bp, 0,01 %) relativ zum Session-C
 Nacht auf die Schwankung der Nächte davor normiert:
 
 * **Skala** einer Nacht = Median der Nachtspannen (Hoch − Tief in bp) der ``SCALE_N`` Nächte davor.
-* **Korridor:** Bewegung ab jetzt aus den letzten ``NIGHT_N`` Nächten, je Nacht mit
+* **Vergleichsnächte:** die letzten ``NIGHT_N`` Nächte vor einer Session gleicher Art (Werktag bzw.
+  Wochenende) – am Wochenende ist die IVB etwa halb so breit und der Markt ruhiger.
+* **Korridor:** Bewegung ab jetzt aus diesen Vergleichsnächten, je Nacht mit
   Skala(heute) / Skala(damals) umgerechnet, davon die Quantile 10/25/75/90 %.
 * **Vorschau:** dieselbe Umrechnung für Hoch/Tief der nächsten Session und die Breite der nächsten IVB.
 
@@ -18,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 STEP = 15            # Minuten je Schritt
-NIGHT_MIN = 1050     # 21:00 → 14:30 UTC
+NIGHT_MIN = 1050     # Session-Ende bis nächste Eröffnung (16:00 → 9:30 New York)
 NSTEPS = NIGHT_MIN // STEP
 SCALE_N = 20         # Nächte für die Skala
 NIGHT_N = 100        # Nächte für Korridor und Vorschau
@@ -26,11 +28,13 @@ TEST_N = 365         # so viele jüngste Nächte prüft die Selbstkontrolle
 STARTS = (0, 24, 48)  # Startpunkte der Prüfung: Session-Ende, +6 h, +12 h
 
 
-def nights(df: pd.DataFrame, sess: pd.DataFrame, open_min: int, length: int, ivb: int = 15) -> pd.DataFrame:
+def nights(df: pd.DataFrame, sess: pd.DataFrame, length: int, ivb: int, open_of) -> pd.DataFrame:
     """Eine Zeile je Nacht (benannt nach der Session davor), Werte in bp relativ zum Session-Close.
 
     p: Session-Close (0) und Close am Ende jedes 15-min-Schritts (NSTEPS + 1 Werte), r: Nachtspanne, h/l: Hoch/Tief der nächsten
-    Session, w: Breite der nächsten IVB, scale: Median von r der SCALE_N gültigen Nächte davor.
+    Session, w: Breite der nächsten IVB, we: nächste Session am Wochenende, scale: Median von r der SCALE_N
+    gültigen Nächte davor. ``open_of(Tag)`` liefert den Session-Open in UTC. Nächte, in denen die Uhr
+    umgestellt wird (Nacht ≠ NIGHT_MIN Minuten), fehlen.
     """
     s = df.set_index("ts")[["high", "low", "close"]].sort_index()
     if s.index.tz is None:
@@ -43,10 +47,11 @@ def nights(df: pd.DataFrame, sess: pd.DataFrame, open_min: int, length: int, ivb
     n = len(grid)
     rows = {}
     for d in sess.index:
-        dd = d if d.tzinfo else d.tz_localize("UTC")
-        o = int((dd - t0) / pd.Timedelta(minutes=1)) + open_min
-        a, b, e = o + length, o + 1440, o + 1440 + length
-        if o < 0 or e > n or not np.isfinite(C[a - 1]):
+        o = int((open_of(d) - t0) / pd.Timedelta(minutes=1))
+        a = o + length
+        b = int((open_of(d + pd.Timedelta(days=1)) - t0) / pd.Timedelta(minutes=1))
+        e = b + length
+        if b - a != NIGHT_MIN or o < 0 or e > n or not np.isfinite(C[a - 1]):
             continue
         hn, ln = H[a:b], L[a:b]
         if np.isfinite(hn).sum() < 0.95 * NIGHT_MIN or np.isfinite(H[b:e]).sum() < 0.95 * length \
@@ -59,14 +64,23 @@ def nights(df: pd.DataFrame, sess: pd.DataFrame, open_min: int, length: int, ivb
         rows[d] = {"c": c, "p": p, "r": (np.nanmax(hn) - np.nanmin(ln)) / c * 1e4,
                    "h": bp(np.nanmax(H[b:e])), "l": bp(np.nanmin(L[b:e])),
                    "w": (np.max(H[b:b + ivb]) - np.min(L[b:b + ivb])) / c * 1e4,
-                   "ivh": bp(hi), "ivm": bp((hi + lo) / 2), "ivl": bp(lo)}
+                   "we": (d + pd.Timedelta(days=1)).weekday() >= 5, "ivh": bp(hi), "ivm": bp((hi + lo) / 2), "ivl": bp(lo)}
     N = pd.DataFrame.from_dict(rows, orient="index")
     N["scale"] = N["r"].shift(1).rolling(SCALE_N, min_periods=SCALE_N).median()
     return N[N["scale"].notna()]
 
 
 def _prev(N: pd.DataFrame, t: int, n_prev: int = NIGHT_N) -> np.ndarray:
-    return np.arange(max(0, t - n_prev), t)
+    """Die letzten ``n_prev`` Nächte vor Nacht ``t``, deren nächste Session dieselbe Art hat (Werktag/Wochenende)."""
+    we = N["we"].to_numpy(bool)
+    return np.flatnonzero(we[:t] == we[t])[-n_prev:]
+
+
+def _first(N: pd.DataFrame, test_n: int) -> int:
+    """Erste geprüfte Nacht: die jüngsten ``test_n``, aber erst wenn beide Arten ``NIGHT_N`` Vergleichsnächte haben."""
+    we = N["we"].to_numpy(bool)
+    ok = max(np.flatnonzero(we)[NIGHT_N - 1], np.flatnonzero(~we)[NIGHT_N - 1]) + 1 if we.sum() >= NIGHT_N and (~we).sum() >= NIGHT_N else len(N)
+    return max(ok, len(N) - test_n)
 
 
 def _paths(N: pd.DataFrame) -> np.ndarray:
@@ -79,7 +93,7 @@ def fan_check(N: pd.DataFrame, scaled: bool = True, test_n: int = TEST_N, starts
     h50 = h80 = tot = 0
     width, pin = [], []
     qs = np.array([.1, .25, .75, .9])
-    for t in range(max(NIGHT_N, len(N) - test_n), len(N)):
+    for t in range(_first(N, test_n), len(N)):
         pv = _prev(N, t)
         f = S[t] / S[pv] if scaled else np.ones(len(pv))
         for k in starts:
@@ -129,7 +143,7 @@ def touch_check(N: pd.DataFrame, scaled: bool = True, test_n: int = TEST_N, at=C
     for k, lab in at:
         bq = bp = 0.0
         n = 0
-        for t in range(max(NIGHT_N, len(N) - test_n), len(N)):
+        for t in range(_first(N, test_n), len(N)):
             pv = _prev(N, t)
             now = P[t, k]
             for key in keys:
@@ -144,20 +158,26 @@ def touch_check(N: pd.DataFrame, scaled: bool = True, test_n: int = TEST_N, at=C
 
 def width_check(N: pd.DataFrame, scaled: bool = True, test_n: int = TEST_N) -> dict:
     """Wie oft lag die Breite der nächsten IVB in der angezeigten 50-%-Spanne?"""
-    W, S = N["w"].to_numpy(), N["scale"].to_numpy()
-    hits, tot = 0, 0
-    for t in range(max(NIGHT_N, len(N) - test_n), len(N)):
+    W, S, WE = N["w"].to_numpy(), N["scale"].to_numpy(), N["we"].to_numpy(bool)
+    hit, ty = [], []
+    for t in range(_first(N, test_n), len(N)):
         pv = _prev(N, t)
         q25, q75 = np.quantile(W[pv] * (S[t] / S[pv] if scaled else 1), [.25, .75])
-        hits += q25 <= W[t] <= q75
-        tot += 1
-    return {"Treffer": hits / tot * 100 if tot else np.nan, "n": tot}
+        hit.append(q25 <= W[t] <= q75)
+        ty.append(WE[t])
+    hit, ty = np.array(hit, bool), np.array(ty, bool)
+    pc = lambda m: hit[m].mean() * 100 if m.any() else np.nan  # noqa: E731
+    return {"Treffer": pc(np.ones_like(hit)), "n": len(hit), "Werktag": pc(~ty), "Wochenende": pc(ty)}
 
 
-def export(N: pd.DataFrame, keep: int = NIGHT_N + SCALE_N + 10) -> dict:
-    """Die jüngsten Nächte für den Browser (bp × 10 als ganze Zahlen)."""
-    T = N.iloc[-keep:]
+def export(N: pd.DataFrame, tail: int = SCALE_N + 10) -> dict:
+    """Für den Browser (bp × 10 als ganze Zahlen): die letzten ``NIGHT_N`` Nächte jeder Art und die jüngsten ``tail``
+    Nächte am Stück (für die Skala)."""
+    we = N["we"].to_numpy(bool)
+    keep = set(np.flatnonzero(we)[-NIGHT_N:]) | set(np.flatnonzero(~we)[-NIGHT_N:]) | set(range(max(0, len(N) - tail), len(N)))
+    T = N.iloc[sorted(keep)]
     i10 = lambda v: [int(round(x * 10)) for x in v]  # noqa: E731
     return {"step": STEP, "steps": NSTEPS, "n": NIGHT_N, "sn": SCALE_N,
             "d": [f"{d:%Y-%m-%d}" for d in T.index], "r": i10(T["r"]), "s": i10(T["scale"]),
-            "h": i10(T["h"]), "l": i10(T["l"]), "w": i10(T["w"]), "p": [i10(p) for p in T["p"]]}
+            "h": i10(T["h"]), "l": i10(T["l"]), "w": i10(T["w"]), "we": [int(x) for x in T["we"]],
+            "p": [i10(p) for p in T["p"]]}

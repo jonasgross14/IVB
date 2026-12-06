@@ -71,7 +71,7 @@ def variant_scan(sessions: pd.DataFrame, ref: dict, base: LevelParams,
 
 LADDER = ["ext_avg", "std1", "std2", "std3"]
 HEADER = ('# Referenzwerte aus dem MMT-Indikator "IVB & Extension Levels v3.2.5"\n'
-          "# (Session 14:30–21:00 UTC, Calibration Depth 10, Protection Reliability 80 %).\n"
+          "# (Session 9:30–16:00 New York: Winter 14:30–21:00 UTC, Sommer 13:30–20:00 UTC, Calibration Depth 10, Protection Reliability 80 %).\n"
           "# Abgelesen aus Screenshots bzw. in der App eingetragen. Nicht gezeichnete Levels fehlen.\n")
 
 

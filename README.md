@@ -67,7 +67,7 @@ Alle Parameter stehen in **`config.yaml`**.
 
 | Begriff | Definition |
 |---|---|
-| **Session** | 14:30–21:00 UTC (wie der MMT-Indikator), alle 7 Tage, 390 Minuten. |
+| **Session** | 9:30–16:00 New York mit US-Sommerzeit, alle 7 Tage, 390 Minuten: im Winter 14:30–21:00 UTC, im Sommer (2. Sonntag im März bis 1. Sonntag im November) 13:30–20:00 UTC. Im MMT-Indikator muss „RTH Open/Close Hour (UTC)“ bei jeder Umstellung mitgestellt werden – die Seite erinnert daran. |
 | **IVB** | High/Low der ersten 15 Minuten. Mitte = (High+Low)/2, Breite = High − Low. |
 | **PROT UP / DN** | IVB-High + Faktor × Breite / IVB-Low − Faktor × Breite (`levels.prot_factor`). |
 | **Extension** | Maximale Ausdehnung (Dochte) über IVB-High bzw. unter IVB-Low ab IVB-Ende bis Session-Ende, in IVB-Breiten. |

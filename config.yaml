@@ -11,7 +11,7 @@ data:
 session:
   # new_york  : 09:30–16:00 America/New_York (Sommer-/Winterzeit automatisch)
   # fixed_utc : feste UTC-Zeiten (so rechnet der MMT-Indikator, z. B. 14:30–21:00)
-  mode: fixed_utc                 # fixed_utc = wie MMT (14:30–21:00 UTC) | new_york = 09:30–16:00 NY (DST)
+  mode: new_york                  # new_york = 09:30–16:00 New York mit US-Sommerzeit (Winter 14:30–21:00 UTC, Sommer 13:30–20:00 UTC) | fixed_utc = feste UTC-Zeiten
   tz: America/New_York
   open: "09:30"
   close: "16:00"

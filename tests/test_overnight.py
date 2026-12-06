@@ -21,7 +21,7 @@ def frame(days=30, open_min=870, length=390):
 
 def test_night_paths_in_bp_from_session_close():
     df, sess = frame()
-    N = ON.nights(df, sess, 870, 390)
+    N = ON.nights(df, sess, 390, 15, lambda d: d.tz_localize('UTC') + pd.Timedelta(minutes=870))
     assert len(N) == 30 - 1 - ON.SCALE_N        # letzte Nacht ohne nächste Session, erste 20 ohne Skala
     p = N["p"].iloc[0]
     assert len(p) == ON.NSTEPS + 1 and p[0] == 0
@@ -32,6 +32,15 @@ def test_night_paths_in_bp_from_session_close():
 
 def test_scale_uses_only_earlier_nights():
     df, sess = frame()
-    N = ON.nights(df, sess, 870, 390)
+    N = ON.nights(df, sess, 390, 15, lambda d: d.tz_localize('UTC') + pd.Timedelta(minutes=870))
     r = N["r"].iloc[0]
     assert np.isclose(N["scale"].iloc[0], r, rtol=0.05)   # alle Nächte gleich → Skala = eigene Spanne
+
+
+def test_comparison_nights_same_session_type():
+    N = pd.DataFrame({"we": [False, True, False, False, True, True, False]})
+    assert list(ON._prev(N, 6, 2)) == [2, 3]     # Werktag: nur Werktags-Nächte davor
+    assert list(ON._prev(N, 5, 5)) == [1, 4]     # Wochenende: nur Wochenend-Nächte davor
+    df, sess = frame()
+    N = ON.nights(df, sess, 390, 15, lambda d: d.tz_localize('UTC') + pd.Timedelta(minutes=870))
+    assert (N["we"] == [(d + pd.Timedelta(days=1)).weekday() >= 5 for d in N.index]).all()

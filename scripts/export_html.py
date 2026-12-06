@@ -28,7 +28,7 @@ from ivb.config import LevelParams, ScenarioParams, SessionParams, data_dir, loa
 from ivb.levels import compute_levels  # noqa: E402
 from ivb.patterns import level_vs_random  # noqa: E402
 from ivb.scenarios import SCENARIOS, TOUCH_LEVELS, build_matrices, session_events  # noqa: E402
-from ivb.sessions import build_sessions, session_bounds  # noqa: E402
+from ivb.sessions import build_sessions, session_bounds, session_open_utc  # noqa: E402
 from ivb.stats import level_reactions, wilson  # noqa: E402
 from ivb.validation import CARRY_DAYS, apply_mmt, compare, load_reference, mmt_factors  # noqa: E402
 from ivb import selfcheck as SC  # noqa: E402
@@ -150,11 +150,10 @@ def main(out: Path, site: bool = False) -> None:
                    "T": {k: [v[i] for i in ix] for k, v in T.items()}, "R": {k: [v[i] for i in ix] for k, v in R.items()}}
 
     # Parameter, damit der Browser die laufende Session selbst rechnet (wie ivb.levels / ivb.scenarios)
-    assert sp.mode == "fixed_utc", "Live-Teil der Website setzt session.mode = fixed_utc voraus"
-    _, open_min, length = session_bounds(sp)
+    tz_, open_min, length = session_bounds(sp)
     cs = sess[sess["complete"]]
     last = sess.index[-1]
-    LIVE = {"open_min": open_min, "len": length, "ivb": sp.ivb_minutes, "acc": [sc.accept_bars, sc.accept_tf_minutes],
+    LIVE = {"tz": "ny" if tz_ == "America/New_York" else "utc" if tz_ == "UTC" else tz_, "open_min": open_min, "len": length, "ivb": sp.ivb_minutes, "acc": [sc.accept_bars, sc.accept_tf_minutes],
             "reentry": sc.reentry, "lookback": lp.lookback, "prot": lp.prot_factor, "zero": bool(lp.ext_include_zero),
             "ddof": lp.ext_ddof, "pooled": lp.ext_pool == "pooled", "unit": lp.ext_unit,
             "ext": [[f"{d:%Y-%m-%d}", round(float(u), 7), round(float(v), 7)]
@@ -174,7 +173,7 @@ def main(out: Path, site: bool = False) -> None:
     f_last, f_mmt = SC.level_forecasts(T, path, ismmt, "last"), SC.level_forecasts(T, path, ismmt, "mmt")
     qcmp = SC.compare_bases(f_last, f_mmt, sum(ismmt))
     # Nacht bis zur nächsten Session (Korridor, Vorschau) – mit oder ohne Normierung, je nachdem was besser traf
-    NI = ON.nights(df, cs, open_min, length, sp.ivb_minutes)
+    NI = ON.nights(df, cs, length, sp.ivb_minutes, lambda d: session_open_utc(d, sp))
     n_scaled, n_fa, n_fb = ON.best_scaling(NI)
     night = {**ON.export(NI), "scaled": bool(n_scaled)}
     # Quoten zur aktuellen Lage (ganze Historie, IVB exakt wie MMT)
@@ -362,6 +361,8 @@ def prob_html(mx, sess, lv0, ref, pool, basis, ivb) -> str:
              "frueh": ("in den ersten 5 Min. nach IVB-Ende", lambda q: q[q["m"] < ivb + 5]),
              "mitte": ("5–45 Min. nach IVB-Ende", lambda q: q[(q["m"] >= ivb + 5) & (q["m"] < ivb + 45)]),
              "spaet": ("später", lambda q: q[q["m"] >= ivb + 45])}
+    wdays = {"alle": ("alle Tage", lambda q: q), "werk": ("Mo–Fr", lambda q: q[q.index.weekday < 5]),
+             "we": ("Wochenende", lambda q: q[q.index.weekday >= 5])}
     PC = ["Rückkehr in die IVB", "Gegenseite der IVB erreicht", "1 Breite weiter", "Close jenseits Ausbruchsseite",
           "Close in der IVB", "Close jenseits Gegenseite"]
     RC = ["Gegenseite der IVB erreicht", "erneut raus auf der Ausbruchsseite", "Close jenseits Ausbruchsseite",
@@ -385,13 +386,14 @@ def prob_html(mx, sess, lv0, ref, pool, basis, ivb) -> str:
     variants = []
     for pk, (pp, _) in periods.items():
         for tk, (_, f) in times.items():
-            q = f(pp[pp["side"].isin(["oben", "unten"])])
+          for wk, (_, g) in wdays.items():
+            q = g(f(pp[pp["side"].isin(["oben", "unten"])]))
             a = tab(PB.after_depth(q), "schon so weit draußen",
                     lambda r: "gerade raus" if r["x"] == 0 else f"≥ {_dec(r['x'])} Breiten", PC)
             rr = tab(PB.after_return(q), "so weit war der Ausbruch",
                      lambda r: f"unter {_dec(r['b'])} Breiten" if r["a"] == 0 else
                      (f"ab {_dec(r['a'])} Breiten" if not np.isfinite(r["b"]) else f"{_dec(r['a'])}–{_dec(r['b'])} Breiten"), RC)
-            variants.append(f"<div class='pv' data-p='{pk}' data-t='{tk}'{'' if pk == 'alle' and tk == 'alle' else ' hidden'}>"
+            variants.append(f"<div class='pv' data-p='{pk}' data-t='{tk}' data-w='{wk}'{'' if pk == tk == wk == 'alle' else ' hidden'}>"
                             f"<h3>Der Preis ist ausgebrochen und noch draußen – was passiert danach?</h3>{a}"
                             f"<h3>Der Preis ist zurück in der IVB – was passiert danach?</h3>{rr}</div>")
     seg = lambda gid, opts: (f"<div class='grp seg wrapb' id='{gid}'>" + "".join(  # noqa: E731
@@ -451,8 +453,9 @@ def prob_html(mx, sess, lv0, ref, pool, basis, ivb) -> str:
 <div class='card'><h2 class='h2c'>1 · Was passiert, wenn der Preis die IVB verlässt?</h2>
 <div class='filt'><span class='mut'>Zeitraum</span>{seg('pz', [(k, v[1]) for k, v in periods.items()])}</div>
 <div class='filt'><span class='mut'>Erster Ausbruch</span>{seg('pt', [(k, v[0]) for k, v in times.items()])}</div>
+<div class='filt'><span class='mut'>Tage</span>{seg('pw', [(k, v[0]) for k, v in wdays.items()])}</div>
 {''.join(variants)}
-<p class='note'>„Rückkehr“ = eine 1m-Kerze schließt wieder in der IVB. „Breiten“ = Abstand jenseits des Ausbruchsrands in IVB-Breiten. „1 Breite weiter“ = der Preis läuft vom erreichten Stand noch mindestens eine Breite weiter. Close = Schlusskurs der Session (21:00 UTC).</p></div>
+<p class='note'>„Rückkehr“ = eine 1m-Kerze schließt wieder in der IVB. „Breiten“ = Abstand jenseits des Ausbruchsrands in IVB-Breiten. „1 Breite weiter“ = der Preis läuft vom erreichten Stand noch mindestens eine Breite weiter. Close = Schlusskurs der Session (16:00 New York). Am Wochenende ist die IVB etwa halb so breit – in Breiten gerechnet laufen Wochenend-Sessions deshalb oft weiter.</p></div>
 <div class='card'><h2 class='h2c'>2 · Wie weit läuft der Preis?</h2>{curve}
 <h3>Wenn eine Stufe erreicht ist – wie oft folgt die nächste?</h3>{cond_html}
 <p class='note'>Ausbruchsseite, alle Sessions mit Ausbruch. Beispiel: Zeile „≥ 1,0“, Spalte „2,0“ = Anteil der Sessions, die nach 1 Breite auch 2 Breiten erreichten.</p></div>
@@ -538,15 +541,16 @@ def night_html(NI: pd.DataFrame, scaled: bool, fa: dict, fb: dict) -> str:
     tc["besser als pauschal"] = verdict(tc["Brier Quote"], tc["Brier pauschal"])
     wc = ON.width_check(NI, scaled)
     return f"""<div class='card'><h3>Nacht bis zur nächsten Session</h3>
-<p class='note'>Geprüft auf den letzten {ON.TEST_N} Nächten, jeweils nur mit den {ON.NIGHT_N} Nächten davor. Nachts wird in Prozent vom Preis gerechnet, nicht in IVB-Breiten (die Nachtspanne streut in IVB-Breiten deutlich stärker). Verwendet wird automatisch die Rechnung mit dem kleineren Pinball-Verlust.</p>
+<p class='note'>Geprüft auf den letzten {ON.TEST_N} Nächten, jeweils nur mit den {ON.NIGHT_N} Nächten davor vor gleicher Session-Art (Werktag bzw. Wochenende – am Wochenende ist die IVB etwa halb so breit). Nachts wird in Prozent vom Preis gerechnet, nicht in IVB-Breiten (die Nachtspanne streut in IVB-Breiten deutlich stärker). Verwendet wird automatisch die Rechnung mit dem kleineren Pinball-Verlust.</p>
 {fan}
 <h3>Vortags-IVB in der nächsten Session berührt?</h3>
 {table(tc, {"Quoten": "{:,.0f}", "Brier Quote": "{:.3f}", "Brier pauschal": "{:.3f}"})}
 <p class='note'>„Pauschal“ = wie oft die Vortags-IVB in den {ON.NIGHT_N} Nächten davor berührt wurde, ohne den aktuellen Preis. Je näher die Eröffnung, desto mehr sagt der aktuelle Preis.</p>
-<p class='note'>Breite der nächsten IVB: in {wc["Treffer"]:.0f} % der Nächte lag sie in der angezeigten 50-%-Spanne (Soll 50 %, {wc["n"]} Nächte).</p></div>"""
+<p class='note'>Breite der nächsten IVB: in {wc["Treffer"]:.0f} % der Nächte lag sie in der angezeigten 50-%-Spanne (Soll 50 %, {wc["n"]} Nächte; vor Werktagen {wc["Werktag"]:.0f} %, vor Wochenenden {wc["Wochenende"]:.0f} %).</p></div>"""
 
 
 CHART_HTML = """
+<div id='dstn' class='dstn' hidden></div>
 <div class='hl'><h2 id='h1'></h2><h2 id='h2' class='h2'></h2><p id='h3' class='h3'></p></div>
 <div class='main'>
  <aside class='side'>
@@ -608,6 +612,7 @@ td.n{text-align:right}tr.go{cursor:pointer}tr.go:hover td{background:#1f2530}
 dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;margin:0;font-size:14px}dt{color:var(--mut)}dd{margin:0}
 ul.tight{margin:0;padding-left:18px}ul.tight li{margin:3px 0}
 .eq{width:100%;height:180px;margin-top:10px}
+.dstn{border:1px solid #F0B90B;background:rgba(240,185,11,.08);border-radius:10px;padding:10px 14px;margin:0 0 12px;font-size:14px;line-height:1.4}
 .hl{margin:4px 0 14px}.hl h2{margin:0;font-size:clamp(22px,2.6vw,32px);line-height:1.15;text-wrap:balance}.hl .h2{color:#A6ADB8}.h3{color:var(--mut);margin:8px 0 0;font-size:15px}
 .grp{display:flex;align-items:center;gap:4px}.sess{font-weight:600;color:#C9CED6}.sess em{font-style:normal;color:var(--mut);font-weight:400}.scrub[hidden]{display:none}.golive{min-height:34px;padding:0 12px;background:#FF7A3D;color:#111;border:0;border-radius:8px;font-weight:700}
 button,select{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:8px;min-height:38px;padding:0 12px;font:inherit;cursor:pointer}
@@ -756,30 +761,31 @@ function lageHTML(L,o){if(!L)return'';const v=L.v,up=L.up,e=up?'IVB-High':'IVB-L
  const tz=['bis 1 h nach Start','1–2,5 h','2,5–4,5 h','ab 4,5 h'][L.t];
  return h+`<p class='mut'>Aus ${fmt(n)} Sessions seit ${META.lt_from} in gleicher Lage${L.all?' (alle Tageszeiten – zu dieser Uhrzeit zu wenige)':' und ähnlicher Uhrzeit ('+tz+')'}. Geprüft unter „Validierung“.</p>`}
 // Nacht bis zur nächsten Session (wie ivb.overnight): Korridor, Eröffnung, nächste IVB, Vortags-IVB
-function night(c){const NT=META.night;if(!NT)return null;const t=lastBarT(),p=tailPrice();if(!t||p==null)return null;
+function night(c){const NT=META.night;if(!NT||nextOpen(c.d)-c.ch.o!==1440*6e4)return null;const t=lastBarT(),p=tailPrice();if(!t||p==null)return null;
  const mNow=(t-c.ch.o)/6e4+1,end=390+NT.steps*NT.step;if(mNow>=end)return null;
  const k=Math.max(0,Math.min(NT.steps-1,Math.floor((mNow-390)/NT.step)));
- const idx=[],rs=[];for(let i=NT.d.length-1;i>=0;i--)if(NT.d[i]<c.d){if(idx.length<NT.n)idx.push(i);if(rs.length<NT.sn)rs.push(NT.r[i])}
+ const wd=new Date(Date.parse(c.d+'T00:00:00Z')+864e5).getUTCDay(),we=+(wd===0||wd===6); // Vergleichsnächte vor gleicher Session-Art (Werktag/Wochenende)
+ const idx=[],rs=[];for(let i=NT.d.length-1;i>=0;i--)if(NT.d[i]<c.d){if(idx.length<NT.n&&NT.we[i]===we)idx.push(i);if(rs.length<NT.sn)rs.push(NT.r[i])}
  if(idx.length<20)return null;const sNow=quant(rs,.5),f=i=>NT.scaled?sNow/NT.s[i]:1,P=(i,j)=>NT.p[i][j]/1e5;
  const Q=[.1,.25,.5,.75,.9],fan=[[mNow,p,p,p,p,p]];
  for(let j=k+1;j<=NT.steps;j++){const v=idx.map(i=>(P(i,j)-P(i,k))*f(i));fan.push([390+j*NT.step,...Q.map(q=>p*(1+quant(v,q)))])}
  for(let j=1;j<fan.length-1;j++)for(let q=1;q<=5;q++)fan[j][q]=(fan[j-1][q]+fan[j][q]*2+fan[j+1][q])/4; // Quantil-Rauschen glätten
  const wv=idx.map(i=>NT.w[i]/1e5*f(i)*p),lv=c.lv,tch={};
  for(const key of ['ivb_high','ivb_mid','ivb_low']){const L=lv[key]/p-1;tch[key]=idx.filter(i=>(NT.l[i]/1e5-P(i,k))*f(i)<=L&&L<=(NT.h[i]/1e5-P(i,k))*f(i)).length/idx.length}
- return{fan,open:fan[fan.length-1],w:[.25,.5,.75].map(q=>quant(wv,q)),tch,n:idx.length}}
+ return{fan,open:fan[fan.length-1],w:[.25,.5,.75].map(q=>quant(wv,q)),tch,n:idx.length,we}}
 function nightHTML(N,c){if(!N)return'';const o=N.open,row=(lab,p)=>`<div><span>${lab}</span><i style='width:${Math.round(p*100)}%'></i><em>${pct(p)}</em></div>`;
  let h=`<div class='lab'>Bis zur nächsten Session</div><div class='kv'><span>Preis bei Eröffnung, Hälfte der Fälle</span><b>${fmt(o[2])} – ${fmt(o[4])}</b></div>`;
  h+=`<div class='kv'><span>die meisten (80 %)</span><b>${fmt(o[1])} – ${fmt(o[5])}</b></div>`;
  h+=`<div class='kv'><span>Breite der nächsten IVB</span><b>≈ ${fmt(N.w[1])} $ (Hälfte: ${fmt(N.w[0])}–${fmt(N.w[2])})</b></div><p class='mut'>Heute: ${fmt(c.w)} $.</p>`;
  h+=`<div class='lab'>Morgen Vortags-IVB – in der Session berührt?</div><div class='mini'>`+row(`High ${fmt(c.lv.ivb_high)}`,N.tch.ivb_high)+row(`Mid ${fmt(c.lv.ivb_mid)}`,N.tch.ivb_mid)+row(`Low ${fmt(c.lv.ivb_low)}`,N.tch.ivb_low)+`</div>`;
- return h+`<p class='mut'>Aus den letzten ${N.n} Nächten${META.night.scaled?', an die Schwankung der letzten '+META.night.sn+' Nächte angepasst':''}; je näher die Eröffnung, desto genauer. Geprüft unter „Validierung“.</p>`}
+ return h+`<p class='mut'>Aus den letzten ${N.n} Nächten vor ${N.we?'einem Wochenend-Tag':'einem Werktag'}${META.night.scaled?', an die Schwankung der letzten '+META.night.sn+' Nächte angepasst':''}; je näher die Eröffnung, desto genauer. Geprüft unter „Validierung“.</p>`}
 
 function dur(m){m=Math.round(m);return m<60?m+' min':Math.floor(m/60)+' h '+(m%60?m%60+' min':'')}
 function render(){compute();const c=C,lv=c.lv,M=c.M,o=c.ch.o,p=c.price,hi=lv.ivb_high,lo=lv.ivb_low,n=c.an.length;
  const where=p>hi?`${fmt((p-hi)/c.w,2)} IVB-Breiten über dem IVB-High`:p<lo?`${fmt((lo-p)/c.w,2)} IVB-Breiten unter dem IVB-Low`:`in der IVB, ${fmt((p-lo)/c.w*100)} % über dem Low`;
  $('h1').textContent=`Preis ${fmt(p)} liegt ${where}.`;
  const r=c.L[S.sel],nm=D.style[S.sel][0];
- const tl=M>=390&&dom(c.d)>390;C.night=tl?night(c):null;if(C.night&&!S.nightFit){S.nightFit=true;S.fit=true}/* Nacht erstmals da: Ansicht bis zur nächsten Eröffnung */const tpx=tl?tailPrice():null,nx=o+864e5,nxt=Date.now()<nx?`Nächste IVB ${clock(nx,0)}–${clock(nx,LV.ivb)} Uhr (in ${dur((nx-Date.now())/6e4)})`:`Nächste IVB läuft, fertig um ${clock(nx,LV.ivb)} Uhr`;
+ const tl=M>=390&&dom(c.d)>390;C.night=tl?night(c):null;if(C.night&&!S.nightFit){S.nightFit=true;S.fit=true}/* Nacht erstmals da: Ansicht bis zur nächsten Eröffnung */const tpx=tl?tailPrice():null,nx=nextOpen(c.d),nxt=Date.now()<nx?`Nächste IVB ${clock(nx,0)}–${clock(nx,LV.ivb)} Uhr (in ${dur((nx-Date.now())/6e4)})`:`Nächste IVB läuft, fertig um ${clock(nx,LV.ivb)} Uhr`;
  if(tpx!=null)$('h1').textContent=`Jetzt ${fmt(tpx)} – ${tpx>hi?`${fmt((tpx-hi)/c.w,2)} IVB-Breiten über dem IVB-High`:tpx<lo?`${fmt((lo-tpx)/c.w,2)} IVB-Breiten unter dem IVB-Low`:`in der IVB, ${fmt((tpx-lo)/c.w*100)} % über dem Low`} der letzten Session.`;
  $('h2').textContent=tl?nxt+'.':M>=390?(isLive()?'Session beendet.':'Session beendet – Regler zurückziehen, um zu sehen, was vorher absehbar war.'):
   r.hit?`${nm} ist schon erreicht (${clock(o,r.t)}).`:isNaN(r.p)||r.n<5?`${nm}: zu wenige Vergleichsfälle für eine Quote.`:
@@ -861,8 +867,12 @@ const DASH={solid:[],dash:[6,4],dot:[2,3]};
 function overlay(cx,sz,bg){const c=C;if(!c.ch||TIMES.length<2)return;const o=c.ch.o/1000,M=c.M,Y=v=>ser.priceToCoordinate(v),X=m=>xOf(o+m*60);
  const tA=TIMES[0]*1000,tB=TIMES[TIMES.length-1]*1000,cutMs=S.cut?c.ch.o+M*6e4:Infinity,W=sz.width;
  // alle MMT-Sessions im sichtbaren Bereich: Levels jeweils von IVB-Ende bis zur nächsten Session
- const segs=[];for(const d of CH){const ch=D.charts[d];if(!ch||!ch.lv)continue;const a=ch.o+LV.ivb*6e4;if(a>=cutMs||a>tB)continue;
-  let b=Math.min(ch.o+864e5,tB+6e4,cutMs);if(b<tA)continue;const xa=xOf(a/1000),xb=xOf(b/1000);if(xa==null||xb==null||xb<0||xa>W)continue;segs.push({d,ch,xa,xb,sel:d===c.d})}
+ // Levels einer Session von IVB-Ende bis Session-Ende (wie MMT); danach läuft nur die IVB des Tages als PD IVB weiter bis zur nächsten Session
+ const segs=[];for(const d of CH){const ch=D.charts[d];if(!ch||!ch.lv)continue;const a=ch.o;if(a>=cutMs||a>tB)continue;
+  const nx=nextOpen(d),last=d===CH[CH.length-1],end=ch.o+390*6e4;
+  const b=Math.min(last?nx+LV.ivb*6e4:nx,tB+6e4,cutMs);if(b<tA)continue;
+  const x0=xOf(a/1000),xa=xOf((a+LV.ivb*6e4)/1000),xe=xOf(Math.min(end,b)/1000),xb=xOf(b/1000);
+  if(x0==null||xa==null||xe==null||xb==null||xb<0||x0>W)continue;segs.push({d,ch,x0,xa,xe,xb,ext:b>end,sel:d===c.d})}
  if(bg){for(const s of segs){const x0=xOf(s.ch.o/1000),x1=xOf(Math.min(s.ch.o+390*6e4,cutMs)/1000),yh=Y(s.ch.lv.ivb_high),yl=Y(s.ch.lv.ivb_low);
    if(x0==null||x1==null)continue;cx.fillStyle=s.sel?'rgba(255,255,255,.03)':'rgba(255,255,255,.015)';cx.fillRect(x0,0,x1-x0,sz.height);
    if(yh!=null&&yl!=null){cx.fillStyle='rgba(242,183,5,.07)';cx.fillRect(x0,yh,x1-x0,yl-yh)}}
@@ -874,15 +884,19 @@ function overlay(cx,sz,bg){const c=C;if(!c.ch||TIMES.length<2)return;const o=c.c
    band(1,5,'rgba(255,255,255,.07)');band(2,4,'rgba(255,255,255,.13)')}}
   return}
  cx.font='11px Inter,system-ui,sans-serif';
- const lab=[];const lastSeg=segs.reduce((m,s)=>!m||s.xb>m.xb?s:m,null);
- for(const s of segs){const xa=Math.max(-1,s.xa),xb=Math.min(W+1,s.xb);
+ const lab=[],labE=[];const lastSeg=segs.reduce((m,s)=>!m||s.xb>m.xb?s:m,null);
+ const hline=(x1,x2,y,col,lw,dash,alpha)=>{x1=Math.max(-1,x1);x2=Math.min(W+1,x2);if(x2<=x1)return false;cx.strokeStyle=col;cx.lineWidth=lw;cx.globalAlpha=alpha;cx.setLineDash(dash);
+  cx.beginPath();cx.moveTo(x1,Math.round(y)+.5);cx.lineTo(x2,Math.round(y)+.5);cx.stroke();cx.setLineDash([]);cx.globalAlpha=1;return true};
+ for(const s of segs){
   for(const k of LK){const v=s.ch.lv[k];if(v==null)continue;const y=Y(v);if(y==null||y<-2||y>sz.height+2)continue;
-   const st=D.style[k],sel=s.sel&&k===S.sel;cx.strokeStyle=sel?'#FF7A3D':st[1];cx.lineWidth=sel?2:k.startsWith('ivb_')&&k!=='ivb_mid'?1.4:1;cx.globalAlpha=s.sel?1:.75;
-   cx.setLineDash(sel?[]:DASH[st[2]]||[]);cx.beginPath();cx.moveTo(xa,Math.round(y)+.5);cx.lineTo(xb,Math.round(y)+.5);cx.stroke();cx.setLineDash([]);cx.globalAlpha=1;
-   if(s===lastSeg)lab.push({y,t:st[0]+' '+fmt(v),col:sel?'#FF7A3D':st[1],x:xb})}}
- // Beschriftungen am rechten Ende des jüngsten sichtbaren Abschnitts, ohne Überlappung
- lab.sort((a,b)=>a.y-b.y);for(let i=1;i<lab.length;i++)if(lab[i].y-lab[i-1].y<13)lab[i].y=lab[i-1].y+13;
- for(const l of lab){const w=cx.measureText(l.t).width+6;let x=Math.min(l.x,W)-4;const rt=x-w>4;if(!rt)x=Math.max(l.x,0)+6;cx.textAlign=rt?'right':'left';cx.fillStyle='rgba(21,25,34,.8)';cx.fillRect(rt?x-w+3:x-3,l.y-11,w,12);cx.fillStyle=l.col;cx.fillText(l.t,x,l.y-2)}
+   const pd=k.startsWith('pd_'),st=D.style[k],sel=s.sel&&k===S.sel,col=sel?'#FF7A3D':st[1];
+   if(!hline(pd?s.x0:s.xa,s.xe,y,col,sel?2:k.startsWith('ivb_')&&k!=='ivb_mid'?1.4:1,sel?[]:DASH[st[2]]||[],s.sel?1:.75))continue;
+   if(s===lastSeg)(s.ext?labE:lab).push({y,t:st[0]+' '+fmt(v),col,x:s.xe})}
+  if(s.ext)for(const k of ['ivb_high','ivb_mid','ivb_low']){const v=s.ch.lv[k],y=Y(v),st=D.style['pd_'+k];if(y==null||y<-2||y>sz.height+2)continue;
+   if(hline(s.xe,s.xb,y,st[1],1,DASH[st[2]]||[],s.sel?1:.75)&&s===lastSeg)lab.push({y,t:st[0]+' '+fmt(v),col:st[1],x:s.xb})}}
+ // Beschriftungen ohne Überlappung: rechts am jüngsten Abschnitt, bei beendeter Session die Session-Levels am Session-Ende
+ for(const L of [labE,lab]){L.sort((a,b)=>a.y-b.y);for(let i=1;i<L.length;i++)if(L[i].y-L[i-1].y<13)L[i].y=L[i-1].y+13;
+  for(const l of L){const w=cx.measureText(l.t).width+6;let x=Math.min(l.x,W)-4;const rt=x-w>4;if(!rt)x=Math.max(l.x,0)+6;cx.textAlign=rt?'right':'left';cx.fillStyle='rgba(21,25,34,.8)';cx.fillRect(rt?x-w+3:x-3,l.y-11,w,12);cx.fillStyle=l.col;cx.fillText(l.t,x,l.y-2)}}
  cx.lineWidth=1;
  if(S.cut){const x=X(M),yp=Y(c.price);if(x!=null){cx.strokeStyle='#8a919c';cx.setLineDash([3,4]);cx.beginPath();cx.moveTo(Math.round(x)+.5,0);cx.lineTo(Math.round(x)+.5,sz.height);cx.stroke();cx.setLineDash([]);
   cx.fillStyle='#C9CED6';cx.textAlign='center';cx.font='11.5px Inter,system-ui,sans-serif';cx.fillText('Stand '+clock(c.ch.o,M),x,sz.height-8);if(yp!=null){cx.fillStyle='#fff';cx.beginPath();cx.arc(x,yp,3.5,0,7);cx.fill()}}}
@@ -891,6 +905,7 @@ OV.draw=overlay;
 function agg(list){const b=list.filter(Boolean);if(!b.length)return null;return[b[0][0],Math.max(...b.map(x=>x[1])),Math.min(...b.map(x=>x[2])),b[b.length-1][3]]}
 // Live-Minuten (Binance) seit Ende der letzten Historien-Session
 function lastBarT(){let t=0;for(const k in bars1)if(+k>t)t=+k;if(S.form&&S.form.t>t)t=S.form.t;return t}
+function nextOpen(day){return sessOpen(Date.parse(day+'T00:00:00Z')+864e5)}
 function tailOn(d){const ch=D.charts[d];return!!ch&&d===CH[CH.length-1]&&!(ch.live&&!ch.complete)}
 function dom(d=S.day){if(!tailOn(d))return 390;const ch=D.charts[d],t=lastBarT();return t?Math.max(390,Math.min(1455,Math.round((t-ch.o)/6e4)+1)):390}
 function tailPrice(){const t=lastBarT();return S.form&&S.form.t===t?S.form.b[3]:bars1[t]?bars1[t][3]:null}
@@ -1007,9 +1022,9 @@ addEventListener('keydown',e=>{if(location.hash&&location.hash!=='#chart')return
  const st=e.shiftKey?5:1;if(e.key==='ArrowRight'){setM(S.M+st);e.preventDefault()}if(e.key==='ArrowLeft'){setM(S.M-st);e.preventDefault()}});
 addEventListener('resize',()=>requestAnimationFrame(draw));
 // Wahrscheinlichkeiten: Umschalter und Diagramm-Tooltips
-function pvSync(){const p=document.querySelector('#pz .on')?.dataset.v||'alle',t=document.querySelector('#pt .on')?.dataset.v||'alle';
- document.querySelectorAll('.pv').forEach(d=>d.hidden=!(d.dataset.p===p&&d.dataset.t===t))}
-for(const g of ['pz','pt'])document.querySelectorAll('#'+g+' button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#'+g+' button').forEach(x=>x.classList.toggle('on',x===b));pvSync()});
+function pvSync(){const v=g=>document.querySelector('#'+g+' .on')?.dataset.v||'alle',p=v('pz'),t=v('pt'),w=v('pw');
+ document.querySelectorAll('.pv').forEach(d=>d.hidden=!(d.dataset.p===p&&d.dataset.t===t&&d.dataset.w===w))}
+for(const g of ['pz','pt','pw'])document.querySelectorAll('#'+g+' button').forEach(b=>b.onclick=()=>{document.querySelectorAll('#'+g+' button').forEach(x=>x.classList.toggle('on',x===b));pvSync()});
 document.querySelectorAll('.lc').forEach(el=>{const d=JSON.parse(el.dataset.json),svg=el.querySelector('svg'),cx=el.querySelector('.cx'),tip=el.querySelector('.tip'),
  L=+el.dataset.l,R=+el.dataset.r,W=+el.dataset.w,n=d.x.length;
  const move=e=>{const r=svg.getBoundingClientRect(),fx=(e.clientX-r.left)/r.width*W,i=Math.max(0,Math.min(n-1,Math.round((fx-L)/(W-L-R)*(n-1))));
@@ -1028,9 +1043,9 @@ const SRC=[['https://fapi.binance.com/fapi/v1/klines','Binance Perps'],['https:/
 let bars1={},liveSrc=null,liveErr='',liveTimer=null;
 const ymd=ms=>new Date(ms).toISOString().slice(0,10);
 function store(k,v){try{if(v===undefined)return JSON.parse(localStorage.getItem(k)||'null');localStorage.setItem(k,JSON.stringify(v))}catch(e){return null}}
-function liveDays(){const out=[];let d=Date.parse(LV.last[0]+'T00:00:00Z')+864e5;while(d+LV.open_min*6e4<=Date.now()){out.push(d);d+=864e5}return out}
+function liveDays(){const out=[];let d=Date.parse(LV.last[0]+'T00:00:00Z')+864e5;while(sessOpen(d)<=Date.now()){out.push(d);d+=864e5}return out}
 async function pull(){
- const first=Date.parse(LV.last[0]+'T00:00:00Z')+LV.open_min*6e4,have=Object.keys(bars1).map(Number),start=have.length?Math.max(...have)+6e4:first;
+ const first=sessOpen(Date.parse(LV.last[0]+'T00:00:00Z')+864e5),have=Object.keys(bars1).map(Number),start=have.length?Math.max(...have)+6e4:first;
  for(const [url,name] of (liveSrc?[SRC.find(s=>s[1]===liveSrc)]:SRC)){
   try{let cur=start;for(let i=0;i<8;i++){const r=await fetch(`${url}?symbol=BTCUSDT&interval=1m&startTime=${cur}&limit=1500`);if(!r.ok)throw Error('HTTP '+r.status);
     const a=await r.json();if(!Array.isArray(a)||!a.length)break;const now=Date.now();
@@ -1043,9 +1058,19 @@ function mmtFactors(e,hi,lo){const w=hi-lo,out={};if(!(w>0))return out;
   if(out.std==null){const v=LAD.map(dist);for(let i=0;i<3&&out.std==null;i++)for(let j=i+1;j<4;j++)if(v[i]!=null&&v[j]!=null&&out.std==null)out.std=(v[j]-v[i])/(j-i)}}
  return out}
 let MF={};
+// Erinnerung an die Zeitumstellung in New York: MMT rechnet in festen UTC-Stunden und muss mitgestellt werden
+function dstNote(){if(LV.tz!=='ny')return;const now=Date.now(),y=new Date(now).getUTCFullYear(),day=864e5,f=t=>{const x=new Date(t);return x.getUTCDate()+'.'+(x.getUTCMonth()+1)+'.'};
+ const sun=(yy,m,n)=>{const w=new Date(Date.UTC(yy,m,1)).getUTCDay();return Date.UTC(yy,m,1+(7-w)%7+7*(n-1))};
+ for(const yy of [y,y+1])for(const [t,sum] of [[sun(yy,2,2),true],[sun(yy,10,1),false]])if(now>=t-7*day&&now<t+5*day){const el=$('dstn');el.hidden=false;
+  el.innerHTML=`<b>Zeitumstellung in New York am So ${f(t)}</b> – ab dann beginnt die Session um ${sum?'13:30':'14:30'} UTC (bei dir ${new Date(sessOpen(t)).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'})} Uhr). `+
+   `In MMT dann einstellen: <b>RTH Open Hour (UTC) ${sum?'13 / 30':'14 / 30'}</b>, <b>RTH Close Hour (UTC) ${sum?'20 / 0':'21 / 0'}</b>. Diese Seite stellt automatisch um.`;return}}
+// Session-Open (UTC, ms) für ein Session-Datum d (UTC-Mitternacht): New York 9:30 mit US-Sommerzeit oder fest UTC
+function sessOpen(d){if(LV.tz!=='ny')return d+LV.open_min*6e4;const y=new Date(d).getUTCFullYear();
+ const sun=(m,n)=>{const w=new Date(Date.UTC(y,m,1)).getUTCDay();return Date.UTC(y,m,1+(7-w)%7+7*(n-1))};
+ const dst=d>=sun(2,2)&&d<sun(10,1);return d+(LV.open_min+(dst?240:300))*6e4}
 function first(n,from,f){for(let m=from;m<n;m++)if(f(m))return m;return -1}
 function sessionFrom(d,prev,extHist){ // eine Live-Session wie ivb.sessions/levels/scenarios
- const L=LV.len,I=LV.ivb,o=d+LV.open_min*6e4,O=[],H=[],Lo=[],C=[];let n=0;
+ const L=LV.len,I=LV.ivb,o=sessOpen(d),O=[],H=[],Lo=[],C=[];let n=0;
  for(let m=0;m<L;m++){const b=bars1[o+m*6e4];if(b){O[m]=b[0];H[m]=b[1];Lo[m]=b[2];C[m]=b[3];if(n===m)n=m+1}else{O[m]=H[m]=Lo[m]=C[m]=NaN}}
  if(n<I)return{d,o,n,pending:true};
  const hi=Math.max(...H.slice(0,I)),lo=Math.min(...Lo.slice(0,I)),w=hi-lo,mid=(hi+lo)/2;
@@ -1153,7 +1178,7 @@ async function init(){
  histN=D.days.length;reindex();fillDays();S.day=CH[CH.length-1];S.M=390;syncCtl();setDay(S.day);show(location.hash.slice(1));
  if(!INLINE){await loadRem();await refresh(true);mmtForm();const ld=CH.filter(d=>D.charts[d].live);if(ld.length&&S.day!==ld[ld.length-1]){S.M=390;setDay(ld[ld.length-1]);S.M=liveMax(S.day);mi.value=S.M;render()}
   connectWS();liveTimer=setInterval(()=>{if(!document.hidden)refresh(true)},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true)})}}
-init();
+dstNote();init();
 </script></body></html>"""
 
 if __name__ == "__main__":
